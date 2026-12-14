@@ -25,6 +25,7 @@ public partial class SiteRig : Node3D
                 var plot = career.Plots[site.Plot];
                 Position = new Vector3(plot.X, 0, plot.Z);
                 Rotation = new Vector3(0, plot.Across ? Mathf.Pi : 0, 0); // far-side plots face the road from the south
+                _crew.Position = new Vector3(0, 0, -plot.Setback); // the crew works round the building, which sits back by its setback
                 _truckLoad = 0;
                 _crew.SetType(BuildingType.All[_job.Type]);
                 // A job loaded mid-way through walls or roof already has its materials on site.

@@ -24,6 +24,7 @@ public partial class Main : Node3D
     ConstructionMenu _menu;
     SpeedBar _speed;
     Notices _notices;
+    Minimap _minimap;
     GameMenu _gameMenu;
 
     public override void _Ready()
@@ -71,6 +72,7 @@ public partial class Main : Node3D
         });
         _hud.AddChild(_speed = new SpeedBar());
         _hud.AddChild(_notices = new Notices { Career = _career });
+        _hud.AddChild(_minimap = new Minimap { Career = _career, CameraAt = () => _camera.Position, GoTo = p => _camera.Target = p });
         AddChild(_camera = new StrategyCamera { Position = new Vector3(0, 0, 4) });
 
         // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [waitSeconds] [noroof] [close]" renders that stage to a PNG and quits;
@@ -107,6 +109,7 @@ public partial class Main : Node3D
         _savedDay = (int)_career.Day;
         _menu.Career = _career;
         _notices.Career = _career;
+        _minimap.Career = _career;
         _hud.Visible = true;
     }
 
@@ -171,6 +174,16 @@ public partial class Main : Node3D
                + $" You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}; the best rival {Career.Short(_career.BestRivalValue)}.";
     }
 
+    // The town's fixed geography, shared by the world and the minimap.
+    public static readonly float[] Avenues = { -100, 0, 100 };
+    public const float QuayZ = -160;
+    public static readonly Rect2 ParkArea = new(108, -150, 92, 180);
+    public static float RiverX(float z) => -138 + 10 * Mathf.Sin(z / 45) + 5 * Mathf.Sin(z / 17); // west of town, winding north into the harbour
+    public const float RiverWidth = 16;
+
+    // A plot's building sits back from the street by its setback: further from the road on either side.
+    static Vector3 BuildingAt(Plot p) => new(p.X, 0, p.Z - (p.Across ? -1 : 1) * p.Setback);
+
     void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + (_career.Plots[plot].Across ? -4 : 4));
 
     static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street", "auto", "end", "clicks" };
@@ -232,6 +245,7 @@ public partial class Main : Node3D
                 _hud.Visible = true;
                 _camera.Distance = a.Contains("city") ? 190 : 80;
                 if (a.Contains("city")) _camera.Position = new Vector3(0, 0, -70);
+                if (a.Contains("park")) { _camera.Position = new Vector3(154, 0, -91); _camera.Distance = 75; }
                 _speed.Set(3);
                 if (a.Contains("load")) LoadGame();
                 if (a.Contains("teams") && _career.AddTeam())
@@ -253,10 +267,11 @@ public partial class Main : Node3D
         if (!site.Done) site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * site.Current.Days;
         site.PhasePaid = true;
         House.ShowRoofs = !a.Contains("noroof");
-        if (a.Contains("roofclose")) { _camera.Position = new Vector3(20, 4, 0); _camera.Distance = 16; }
-        else if (a.Contains("crewclose")) { _camera.Position = new Vector3(7, 1, 3); _camera.Distance = 9; }
-        else if (a.Contains("wide")) { _camera.Position = new Vector3(0, 2, 3); _camera.Distance = 32; }
-        else if (a.Contains("close")) { _camera.Position = new Vector3(-2, 0, 9); _camera.Distance = 14; }
+        var at = BuildingAt(_career.Plots[3]); // the dev job's plot
+        if (a.Contains("roofclose")) { _camera.Position = at + new Vector3(20, 4, 0); _camera.Distance = 16; }
+        else if (a.Contains("crewclose")) { _camera.Position = at + new Vector3(7, 1, 3); _camera.Distance = 9; }
+        else if (a.Contains("wide")) { _camera.Position = at + new Vector3(0, 2, 3); _camera.Distance = 32; }
+        else if (a.Contains("close")) { _camera.Position = at + new Vector3(0, 0, 4); _camera.Distance = 22; }
         float wait2 = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
         await ToSignal(GetTree().CreateTimer(wait2), SceneTreeTimer.SignalName.Timeout);
         GetViewport().GetTexture().GetImage().SavePng(a[2]);
@@ -322,7 +337,7 @@ public partial class Main : Node3D
         }
         if (!_rivalCrews.TryGetValue(i, out var crew))
         {
-            crew = new Crew { Container = false, Figures = 3, Vest = RivalVests.GetValueOrDefault(plot.Rival, Ui.Orange), Position = new Vector3(plot.X, 0, plot.Z), Rotation = new Vector3(0, plot.Across ? Mathf.Pi : 0, 0) };
+            crew = new Crew { Container = false, Figures = 3, Vest = RivalVests.GetValueOrDefault(plot.Rival, Ui.Orange), Position = BuildingAt(plot), Rotation = new Vector3(0, plot.Across ? Mathf.Pi : 0, 0) };
             AddChild(crew);
             crew.SetType(BuildingType.All[plot.Type]);
             _rivalCrews[i] = crew;
@@ -405,21 +420,27 @@ public partial class Main : Node3D
         }
         // The town grid: an east-west street per district, three avenues running north-south (x = -100, 0, 100),
         // buildings on the far side of every street, and the harbour behind Harbor Heights.
-        float[] avenues = { -100, 0, 100 };
-        const float QuayZ = -160;
+        float[] avenues = Avenues;
         float above = big;
-        var rows = Career.Districts.SelectMany(d => new[] { (z: d.Z + Plot.AcrossOffset, d.Xs), (z: d.Z, d.Xs) }).OrderByDescending(r => r.z);
-        foreach (var (rz, xs) in rows) // front to back: grass, then a strip with a hole at every plot
+        // Each row of plots gets a band of ground (deep enough for the setbacks) with a hole under every building.
+        var rows = _career.Plots.GroupBy(p => (p.District, p.Across)).Select(g =>
         {
-            Ground(-big, big, rz + hd, above);
+            var first = g.First();
+            return (top: first.Z + hd + (first.Across ? 3 : 0), bottom: first.Z - hd - (first.Across ? 0 : 3), plots: g.Select(BuildingAt).OrderBy(c => c.X).ToList());
+        }).OrderByDescending(r => r.top);
+        foreach (var (top, bottom, spots) in rows) // front to back
+        {
+            Ground(-big, big, top, above);
             float left = -big;
-            foreach (var x in xs)
+            foreach (var c in spots)
             {
-                Ground(left, x - hw, rz - hd, rz + hd);
-                left = x + hw;
+                Ground(left, c.X - hw, bottom, top);
+                Ground(c.X - hw, c.X + hw, bottom, c.Z - hd);
+                Ground(c.X - hw, c.X + hw, c.Z + hd, top);
+                left = c.X + hw;
             }
-            Ground(left, big, rz - hd, rz + hd);
-            above = rz - hd;
+            Ground(left, big, bottom, top);
+            above = bottom;
         }
         foreach (var d in Career.Districts)
         {
@@ -463,7 +484,9 @@ public partial class Main : Node3D
         BuildStreetFronts();
         BuildHarbour(QuayZ);
         BuildPark();
-        AddChild(new TownLife { Avenues = avenues, QuayZ = QuayZ, Park = new Rect2(108, -150, 92, 180) });
+        BuildRiver();
+        BuildHills();
+        AddChild(new TownLife { Avenues = avenues, QuayZ = QuayZ, Park = ParkArea });
 
         var looks = new[]
         {
@@ -478,7 +501,7 @@ public partial class Main : Node3D
         for (int i = 0; i < _career.Plots.Length; i++)
         {
             var plot = _career.Plots[i];
-            var h = new House { Position = new Vector3(plot.X, 0, plot.Z), RotationDegrees = new Vector3(0, plot.Across ? 180 : 0, 0), PlasterColor = looks[i % looks.Length].Item1, RoofColor = looks[(i * 3) % looks.Length].Item2, Seed = i + 1 };
+            var h = new House { Position = BuildingAt(plot), RotationDegrees = new Vector3(0, plot.Across ? 180 : 0, 0), PlasterColor = looks[i % looks.Length].Item1, RoofColor = looks[(i * 3) % looks.Length].Item2, Seed = i + 1 };
             AddChild(h);
             _houses.Add(h);
 
@@ -513,14 +536,24 @@ public partial class Main : Node3D
     }
 
 
-    // Street trees between the plots on the far side of every street.
+    // Street trees in the gaps between buildings on both sides of every street: not in every gap, and of different sizes.
     void BuildStreetFronts()
     {
+        var rng = new RandomNumberGenerator { Seed = 13 };
         var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
-        var leaves = House.Mat(new Color(0.24f, 0.42f, 0.18f), 0.9f);
-        foreach (var d in Career.Districts)
-            foreach (var x in d.Xs)
-                if (Mathf.Abs(x + 10) > 6) Tree(new Vector3(x + 10, 0, d.Z + 21.2f), bark, leaves, 0.8f);
+        var leaves = new[] { House.Mat(new Color(0.24f, 0.42f, 0.18f), 0.9f), House.Mat(new Color(0.3f, 0.46f, 0.2f), 0.9f), House.Mat(new Color(0.4f, 0.45f, 0.18f), 0.9f) };
+        foreach (var row in _career.Plots.GroupBy(p => (p.District, p.Across)))
+        {
+            var xs = row.Select(p => p.X).OrderBy(x => x).ToList();
+            var first = row.First();
+            float z = first.Across ? first.Z - 6.8f : first.Z + 7.2f; // just inside the pavement
+            for (int i = 0; i + 1 < xs.Count; i++)
+            {
+                float mid = (xs[i] + xs[i + 1]) / 2;
+                if (xs[i + 1] - xs[i] < 18 || Avenues.Any(ax => Mathf.Abs(mid - ax) < 6) || rng.Randf() < 0.3f) continue;
+                Tree(new Vector3(mid, 0, z), bark, leaves[rng.RandiRange(0, leaves.Length - 1)], rng.RandfRange(0.6f, 1f));
+            }
+        }
     }
 
     void Tree(Vector3 at, Material bark, Material leaves, float scale = 1)
@@ -535,7 +568,9 @@ public partial class Main : Node3D
         var stone = House.Mat(new Color(0.55f, 0.54f, 0.5f), 0.8f);
         var wood = House.Mat(new Color(0.45f, 0.33f, 0.22f), 0.85f);
         var water = new StandardMaterial3D { AlbedoColor = new Color(0.12f, 0.28f, 0.36f), Roughness = 0.08f, Metallic = 0.2f };
-        House.MakeBox(this, new Vector3(0, -0.45f, quayZ - 0.3f), new Vector3(3000, 1.5f, 0.6f), stone);  // quay wall
+        float mouth = RiverX(quayZ); // the quay wall stops where the river runs into the harbour
+        House.MakeBox(this, new Vector3((-1500 + mouth - RiverWidth / 2) / 2, -0.45f, quayZ - 0.3f), new Vector3(1500 + mouth - RiverWidth / 2, 1.5f, 0.6f), stone);
+        House.MakeBox(this, new Vector3((1500 + mouth + RiverWidth / 2) / 2, -0.45f, quayZ - 0.3f), new Vector3(1500 - mouth - RiverWidth / 2, 1.5f, 0.6f), stone);
         House.MakeBox(this, new Vector3(0, -0.75f, quayZ - 1500), new Vector3(3000, 0.1f, 3000), water); // the sea, out to the horizon
         foreach (var px in new[] { -40f, 40f })                                                             // two piers
         {
@@ -561,39 +596,67 @@ public partial class Main : Node3D
         AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.6f, BottomRadius = 1f, Height = 1.6f }, Position = new Vector3(-90, 13.5f, quayZ - 78), MaterialOverride = House.Mat(new Color(1f, 0.92f, 0.6f), 0.2f) });
     }
 
-    // East of the town: a park with paths, a pond with a fountain, benches and plenty of trees.
+    // East of the town: open meadow with scattered trees (parks are built on plots, by you or the rivals).
     void BuildPark()
     {
-        const float x0 = 108, x1 = 200, z0 = -150, z1 = 30, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-        var lawn = House.Mat(new Color(0.36f, 0.52f, 0.25f), 0.95f);
-        var gravel = House.Mat(new Color(0.78f, 0.74f, 0.64f), 0.95f);
-        var water = new StandardMaterial3D { AlbedoColor = new Color(0.2f, 0.38f, 0.45f), Roughness = 0.05f, Metallic = 0.2f };
-        var stone = House.Mat(new Color(0.75f, 0.74f, 0.7f), 0.7f);
-        var wood = House.Mat(new Color(0.5f, 0.35f, 0.22f), 0.8f);
-        House.MakeBox(this, new Vector3(cx, 0.015f, cz), new Vector3(x1 - x0, 0.03f, z1 - z0), lawn);
-        House.MakeBox(this, new Vector3(cx, 0.04f, cz), new Vector3(x1 - x0, 0.02f, 3), gravel);            // paths across
-        House.MakeBox(this, new Vector3(cx, 0.04f, cz), new Vector3(3, 0.02f, z1 - z0), gravel);
-        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 14, BottomRadius = 14, Height = 0.06f }, Position = new Vector3(cx, 0.05f, cz), MaterialOverride = stone });
-        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 13, BottomRadius = 13, Height = 0.06f }, Position = new Vector3(cx, 0.07f, cz), MaterialOverride = water });
-        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 2.5f, BottomRadius = 2.8f, Height = 0.8f }, Position = new Vector3(cx, 0.4f, cz), MaterialOverride = stone });
-        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.3f, BottomRadius = 0.4f, Height = 2.4f }, Position = new Vector3(cx, 1.2f, cz), MaterialOverride = stone });
-        var spray = new CpuParticles3D { Amount = 60, Lifetime = 1.4f, Position = new Vector3(cx, 2.5f, cz), Direction = Vector3.Up, Spread = 18, InitialVelocityMin = 3, InitialVelocityMax = 4,
-            Mesh = new SphereMesh { Radius = 0.08f, Height = 0.16f, Material = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.92f, 1f, 0.7f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha } } };
-        AddChild(spray);
-        for (int i = 0; i < 8; i++) // benches round the pond
-        {
-            float a = i * Mathf.Tau / 8 + 0.2f;
-            AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(2f, 0.45f, 0.6f) }, Position = new Vector3(cx + Mathf.Cos(a) * 16.5f, 0.25f, cz + Mathf.Sin(a) * 16.5f), Rotation = new Vector3(0, -a + Mathf.Pi / 2, 0), MaterialOverride = wood });
-        }
+        var a = ParkArea;
         var rng = new RandomNumberGenerator { Seed = 21 };
         var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
         var leafColors = new[] { House.Mat(new Color(0.2f, 0.38f, 0.15f), 0.9f), House.Mat(new Color(0.28f, 0.45f, 0.18f), 0.9f), House.Mat(new Color(0.35f, 0.42f, 0.15f), 0.9f) };
-        for (int i = 0; i < 70; i++)
+        for (int i = 0; i < 45; i++)
         {
-            var p = new Vector3(rng.RandfRange(x0 + 3, x1 - 3), 0, rng.RandfRange(z0 + 3, z1 - 3));
-            if (Mathf.Abs(p.X - cx) < 3.5f || Mathf.Abs(p.Z - cz) < 3.5f || new Vector2(p.X - cx, p.Z - cz).Length() < 19) continue; // keep paths and pond clear
-            Tree(p, bark, leafColors[i % leafColors.Length], rng.RandfRange(0.8f, 1.4f));
+            var p = new Vector3(rng.RandfRange(a.Position.X + 3, a.End.X - 3), 0, rng.RandfRange(a.Position.Y + 3, a.End.Y - 3));
+            if (Career.Districts.Any(d => Mathf.Abs(p.Z - (d.Z + 14)) < 7)) continue; // not on the streets that cross it
+            Tree(p, bark, leafColors[i % leafColors.Length], rng.RandfRange(0.8f, 1.5f));
         }
-        AddChild(new Label3D { Text = "Millbrook Park", Font = Ui.Display, FontSize = 160, PixelSize = 0.012f, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, OutlineSize = 24, OutlineModulate = new Color(0, 0, 0, 0.5f), Position = new Vector3(cx, 8, z1 - 4) });
+    }
+
+    // A river winding through the meadows west of town into the harbour, stone banks, and a bridge railing where each street crosses.
+    void BuildRiver()
+    {
+        var water = new StandardMaterial3D { AlbedoColor = new Color(0.14f, 0.3f, 0.38f), Roughness = 0.06f, Metallic = 0.2f };
+        var bank = House.Mat(new Color(0.55f, 0.53f, 0.48f), 0.85f);
+        const float step = 6;
+        for (float z = QuayZ; z < 600; z += step)
+        {
+            var a = new Vector3(RiverX(z), 0, z);
+            var b = new Vector3(RiverX(z + step), 0, z + step);
+            var mid = (a + b) / 2;
+            float len = a.DistanceTo(b) + 0.6f, yaw = Mathf.Atan2(b.X - a.X, b.Z - a.Z);
+            AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(RiverWidth, 0.04f, len) }, Position = mid + Vector3.Up * 0.03f, Rotation = new Vector3(0, yaw, 0), MaterialOverride = water });
+            foreach (var side in new[] { -1, 1 }) // banks
+            {
+                var off = new Vector3(Mathf.Cos(yaw), 0, -Mathf.Sin(yaw)) * (RiverWidth / 2 + 0.5f) * side;
+                AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(1f, 0.12f, len) }, Position = mid + off + Vector3.Up * 0.06f, Rotation = new Vector3(0, yaw, 0), MaterialOverride = bank });
+            }
+        }
+        var rail = House.Mat(new Color(0.85f, 0.85f, 0.82f), 0.5f);
+        foreach (var d in Career.Districts) // streets cross on bridges: a parapet on each side of the road over the water
+        {
+            float rz = d.Z + 14, rx = RiverX(rz);
+            foreach (var side in new[] { -4.3f, 4.3f })
+            {
+                House.MakeBox(this, new Vector3(rx, 0.65f, rz + side), new Vector3(RiverWidth + 3, 1.1f, 0.35f), rail);
+                for (float px = rx - RiverWidth / 2 - 1.5f; px <= rx + RiverWidth / 2 + 1.6f; px += 3.5f)
+                    House.MakeBox(this, new Vector3(px, 0.75f, rz + side), new Vector3(0.5f, 1.3f, 0.5f), rail);
+            }
+        }
+    }
+
+    // Low green hills round the outskirts, so the horizon isn't a flat line.
+    void BuildHills()
+    {
+        var rng = new RandomNumberGenerator { Seed = 31 };
+        var greens = new[] { House.Mat(new Color(0.34f, 0.47f, 0.24f), 0.95f), House.Mat(new Color(0.3f, 0.43f, 0.22f), 0.95f), House.Mat(new Color(0.38f, 0.5f, 0.27f), 0.95f) };
+        var spots = new List<Vector3>();
+        for (float z = -120; z <= 300; z += 55) spots.Add(new Vector3(rng.RandfRange(-300, -200), 0, z));   // west, beyond the river
+        for (float x = -260; x <= 300; x += 60) spots.Add(new Vector3(x, 0, rng.RandfRange(260, 330)));      // south, beyond Mill Lane
+        for (float z = -120; z <= 260; z += 60) spots.Add(new Vector3(rng.RandfRange(250, 320), 0, z));      // east, beyond the park
+        foreach (var p in spots)
+        {
+            float w = rng.RandfRange(30, 55), h = rng.RandfRange(8, 18);
+            if (Career.Districts.Any(d => Mathf.Abs(p.Z - (d.Z + 14)) < w * 0.8f) || Avenues.Any(ax => Mathf.Abs(p.X - ax) < w)) continue; // keep the roads open
+            AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 1, Height = 2 }, Position = p + Vector3.Down * h * 0.4f, Scale = new Vector3(w, h, w * rng.RandfRange(0.7f, 1.2f)), MaterialOverride = greens[rng.RandiRange(0, greens.Length - 1)] });
+        }
     }
 }

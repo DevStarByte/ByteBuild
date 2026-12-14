@@ -15,6 +15,7 @@ public class Plot
 {
     public float X, Z;
     public bool Across;             // on the far side of the street, facing it from the south
+    public float Setback;           // how far the building sits back from its usual line, so the fronts don't form one straight wall
     public const float AcrossOffset = 28; // the far-side row sits this much further south than the street's own row
     public int District, Number, Type; // Type: what stands or is being built here (BuildingType.All)
     public PlotOwner Owner;
@@ -61,16 +62,19 @@ public class Career
     public const int CreditLimit = 50_000;   // per team: the bank lends more to a bigger company
     public const double LatePenalty = 0.03;  // share of the price lost per day late
     public const double RivalPace = 1.25;    // rivals take this much longer than the planned schedule
-    public const int MaxOffers = 3, MaxBacklog = 2, MaxStaff = 12, MarketSize = 3;
-    public const int MaxTeams = 3, TeamCost = 40_000, ForemanWage = 250; // a new team: machines, a site container and a foreman
+    public const int MaxOffers = 4, MaxBacklog = 2, MaxStaff = 16, MarketSize = 3;
+    public const int MaxTeams = 4, TeamCost = 40_000, ForemanWage = 250; // a new team: machines, a site container and a foreman
     public const double OvertimeSpeed = 1.4, OvertimePay = 1.5;
     public const string City = "Millbrook";
     public static readonly District[] Districts =
     {
         // Plots sit in two blocks either side of the middle avenue (x = 0); the outer avenues run at x = ±100.
-        new("Linden Street", 0, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1 }),
-        new("Oak Avenue", -70, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, 1.3, 2, 55, new[] { 0, 0, 1, 2, 3 }),
-        new("Harbor Heights", -140, new float[] { -60, -40, -20, 20, 40, 60 }, 1.65, 5, 65, new[] { 0, 2, 3, 4, 4 }),
+        // In the order they open: each one asks a bit more of the company and pays a bit more.
+        new("Linden Street", 0, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1, 6 }),
+        new("Market Street", 70, new float[] { -60, -40, -20, 20, 40, 60 }, 1.15, 1, 50, new[] { 1, 1, 2, 3, 0, 6 }),
+        new("Oak Avenue", -70, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, 1.3, 3, 55, new[] { 0, 0, 1, 2, 3, 6 }),
+        new("Mill Lane", 140, new float[] { -60, -40, -20, 20, 40, 60 }, 1.4, 5, 60, new[] { 5, 5, 5, 3, 1 }),
+        new("Harbor Heights", -140, new float[] { -60, -40, -20, 20, 40, 60 }, 1.65, 7, 65, new[] { 0, 2, 3, 4, 4, 6 }),
     };
     public static readonly double[] BidSteps = { 0.9, 1.0, 1.1, 1.2 }; // share of the client's budget
     public static readonly string[] Rivals = { "Ironclad Construction", "Hartley & Sons" };
@@ -126,6 +130,12 @@ public class Career
         // The town starts empty: every building in it is still to be built, by you or a rival.
         Plots = Districts.SelectMany((d, di) => d.Xs.Select((x, i) => new Plot { X = x, Z = d.Z, District = di, Number = i * 2 + 1 })
             .Concat(d.Xs.Select((x, i) => new Plot { X = x, Z = d.Z + Plot.AcrossOffset, District = di, Number = i * 2 + 2, Across = true }))).ToArray();
+        var layout = new System.Random(seed ^ 0x5eed); // its own sequence: the town's shape doesn't shift the rest of the game
+        foreach (var p in Plots)
+        {
+            p.X += (float)(layout.NextDouble() * 4 - 2);
+            p.Setback = (float)(layout.NextDouble() * 3);
+        }
         Open[0] = true;
         foreach (var skill in new[] { 3, 2, 3, 2 }) Staff.Add(NewPerson(skill));
         RefreshMarket();
@@ -166,7 +176,7 @@ public class Career
         if (Day >= _nextOffer)
         {
             NewOffer();
-            _nextOffer = Day + 1 + _rng.NextDouble() * 1.5;
+            _nextOffer = Day + (1 + _rng.NextDouble() * 1.5) / System.Math.Sqrt(Open.Count(o => o)); // more open districts, more clients
         }
         if (Day >= _nextRivalGrab) // meanwhile rivals build in the districts still closed to you
         {
@@ -177,7 +187,7 @@ public class Career
                 GiveToRival(plot, Rivals[_rng.Next(Rivals.Length)], PickType(plot));
                 Post($"{Plots[plot].Rival} builds in {Districts[Plots[plot].District].Name}", $"{Address(plot)}. Open that district to compete there.");
             }
-            _nextRivalGrab = Day + 4 + _rng.NextDouble() * 3;
+            _nextRivalGrab = Day + 5 + _rng.NextDouble() * 4;
         }
         foreach (var p in Plots.Where(p => p.Owner == PlotOwner.Rival && !p.Complete))
             if (Construction.StageAt(Day - p.RivalStart, RivalPace, BuildingType.All[p.Type].Phases).phase >= Construction.HousePhases.Length)
@@ -239,7 +249,8 @@ public class Career
         var kind = BuildingType.All[type];
         int budget = (int)(kind.Budget * (0.9 + _rng.NextDouble() * 0.2) * district.Budget) / 1000 * 1000;
         int days = (int)System.Math.Round(kind.PlannedDays + 1 + _rng.Next((int)(kind.PlannedDays * 1.8))); // from tight to roomy
-        var o = new Offer(plot, Clients[_rng.Next(Clients.Length)], budget, days, Day + 3 + _rng.NextDouble() * 3, type);
+        string client = kind.Kind == Kind.Park ? $"the Town of {City}" : Clients[_rng.Next(Clients.Length)]; // parks are public works
+        var o = new Offer(plot, client, budget, days, Day + 3 + _rng.NextDouble() * 3, type);
         Offers.Add(o);
         Post("New tender", $"{kind.Name} for {o.Client}, {Address(plot)}: budget ${budget:N0}");
     }
@@ -561,6 +572,7 @@ public class Career
     {
         int wins = 0, bankrupt = 0, late = 0, handovers = 0;
         long money = 0;
+        double days = 0, townShare = 0;
         for (int seed = 0; seed < games; seed++)
         {
             var c = new Career(seed);
@@ -578,8 +590,10 @@ public class Career
             if (c.Bankrupt) bankrupt++;
             else if (c.Won) wins++;
             money += c.Money;
+            days += c.Day;
+            townShare += (double)c.BuiltValue / System.Math.Max(1, c.BuiltValue + c.RivalValue.Values.Sum());
         }
-        return $"{games} games: {wins} won, {bankrupt} bankrupt, {games - wins - bankrupt} lost; {late}/{handovers} late; average bank ${money / games:N0}";
+        return $"{games} games: {wins} won, {bankrupt} bankrupt, {games - wins - bankrupt} lost; {late}/{handovers} late; average bank ${money / games:N0}; {days / games:0} days, your share of the town {townShare / games:P0}";
     }
 
     static void Run(Career c, double days, int choice = 0)
@@ -594,7 +608,7 @@ public class Career
     public static void SelfCheck()
     {
         var c = new Career(1);
-        Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 44 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, an empty town of 44 plots, four workers, one open district at the start");
+        Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 68 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, an empty town of 68 plots, four workers, one open district at the start");
         Trace.Assert(c.Offers.All(o => c.Plots[o.Plot].District == 0), "tenders only come from open districts");
         Trace.Assert(c.DailyWages > 900 && c.DailyWages < 1_500 && System.Math.Abs(c.WorkRate(c.Sites[0]) - 0.975) < 0.01, "a fair starting crew");
         var o = c.Offers[0];
@@ -639,13 +653,13 @@ public class Career
         sandbox.StartSandbox();
         Run(sandbox, 30);
         Trace.Assert(!sandbox.Bankrupt && sandbox.Money == 1_000_000, "sandbox has no wages");
-        for (int i = 0; i < 3000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
-        Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 44, "the city finishes once every plot is built");
-        Trace.Assert(sandbox.RivalValue.Values.Sum() > 44 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
+        for (int i = 0; i < 6000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
+        Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 68, "the city finishes once every plot is built");
+        Trace.Assert(sandbox.RivalValue.Values.Sum() > 68 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
 
-        var rising = new Career(6) { Built = 2, Reputation = 55 };
+        var rising = new Career(6) { Built = 1, Reputation = 50 };
         rising.Tick(0.01, _ => true);
-        Trace.Assert(rising.Open[1] && !rising.Open[2], "Oak Avenue opens at two buildings and reputation 55");
+        Trace.Assert(rising.Open[1] && !rising.Open[2], "Market Street opens with the first building; Oak Avenue needs more");
 
         var two = new Career(7);
         int wages = two.DailyWages;
@@ -653,7 +667,7 @@ public class Career
         two.Assign(two.Staff[0], 1);
         two.Assign(two.Staff[1], 1);
         Trace.Assert(two.CanBid && two.WorkRate(two.Sites[1]) > 0 && two.WorkRate(two.Sites[0]) < 0.975, "each team works at its own members' pace");
-        foreach (var x in two.Offers.ToList()) two.PlaceBid(x, 0.9, Quality.Standard);
+        foreach (var x in two.Offers.ToList()) two.PlaceBid(x, 0.8, Quality.Standard); // below any rival bid: these must be won
         Run(two, 7);
         Trace.Assert(two.Sites.Count(s => s.Job != null) == 2, "two teams build two buildings at once");
     }

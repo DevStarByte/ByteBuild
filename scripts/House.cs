@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Collections.Generic;
 using Godot;
 
@@ -9,7 +10,6 @@ public partial class House : Node3D
     public Color RoofColor = new(0.6f, 0.24f, 0.16f);
     public int Seed = 1;
     public BuildingType Type = BuildingType.All[0];
-    public bool Decor; // a finished background building: no construction parts, no furniture, only what shows from the street
 
     // The pit fits the largest building type, so every plot's hole in the ground is the same size.
     public const float PitW = 15.6f, PitD = 12.6f, Dig = 0.8f;
@@ -30,6 +30,9 @@ public partial class House : Node3D
     RandomNumberGenerator _rng;
     Node3D _pit, _formwork, _rebar, _slab, _scaffold, _roof, _gables, _gablePlaster, _ridge, _floors;
     Node3D _trim; // front extras (awning, balconies, porch): appear with the finished roof but stay when roofs are hidden
+    Node3D _lot;  // the plot's grounds (garden, car park, yard): laid out last, when the building is handed over
+    readonly List<Node3D> _paths = new(), _plants = new(), _fittings = new(); // a park's parts, revealed phase by phase
+    Node3D _water, _lawn;
     MultiMeshInstance3D _blocks, _plaster, _rafters, _tiles;
 
     public override void _Ready()
@@ -41,27 +44,34 @@ public partial class House : Node3D
         WallTop = Base + H;
         Rise = D / 2 * Mathf.Tan(Pitch);
         RidgeY = WallTop + Rise;
+        _trim = Pivot(this, Vector3.Zero);
+        _lot = Pivot(this, Vector3.Zero);
+        if (Type.Kind == Kind.Park) // no walls or roof: a park is landscaped, see BuildPark
+        {
+            BuildGroundWork();
+            BuildPark();
+            ShowStage(Construction.HousePhases.Length, 1);
+            return;
+        }
         if (Type.Kind == Kind.House) DefineWalls();
         else DefineWalls(Type.Kind);
-        _trim = Pivot(this, Vector3.Zero);
         BuildGroundWork();
         BuildWalls();
         if (Type.FlatRoof) BuildFlatRoof();
         else BuildRoof();
         BuildFinishing();
+        BuildLot();
         ShowStage(Construction.HousePhases.Length, 1);
-        if (Decor) // drop everything a passer-by never sees, so a street full of them stays cheap
-        {
-            foreach (var n in new[] { _scaffold, _rebar, _formwork, _pit, _floors }) foreach (var c in n.GetChildren()) c.QueueFree();
-            foreach (var r in _rooms) r.QueueFree();
-            _rooms.Clear();
-            _blocks.Visible = false; // hidden behind the plaster
-        }
     }
 
     // phase == HousePhases.Length means finished.
     public void ShowStage(int phase, float p)
     {
+        if (Type.Kind == Kind.Park)
+        {
+            ShowPark(phase, p);
+            return;
+        }
         float Stage(int i) => phase > i ? 1 : phase == i ? p : 0;
         float dig = Stage(0), found = Stage(1), walls = Stage(2), roof = Stage(3), fin = Stage(4);
 
@@ -89,6 +99,7 @@ public partial class House : Node3D
         Reveal(_openings, (fin - 0.4f) / 0.2f);
         _floors.Visible = fin > 0.6f;
         Reveal(_rooms, (fin - 0.6f) / 0.4f);
+        _lot.Visible = fin >= 0.9f;
     }
 
     void DefineWalls()
@@ -367,7 +378,10 @@ public partial class House : Node3D
                 if (o.Y0 == 0)
                 {
                     bool glassDoor = Type.Kind is Kind.Shop or Kind.Office;
-                    TBox(g, Piece(w, uc, yc - 0.02f, ow - 0.14f, oh - 0.07f, glassDoor ? 0.03f : 0.06f), glassDoor ? glass : doorMat);
+                    bool roller = Type.Kind == Kind.Warehouse && ow > 2; // a ribbed metal loading door
+                    TBox(g, Piece(w, uc, yc - 0.02f, ow - 0.14f, oh - 0.07f, glassDoor ? 0.03f : 0.06f), glassDoor ? glass : roller ? Mat(new Color(0.55f, 0.58f, 0.6f), 0.4f, 0.6f) : doorMat);
+                    if (roller)
+                        for (float ry = 0.3f; ry < oh - 0.1f; ry += 0.3f) TBox(g, Piece(w, uc, ry, ow - 0.14f, 0.03f, 0.09f), Mat(new Color(0.45f, 0.47f, 0.5f), 0.4f, 0.6f));
                     if (glassDoor) TBox(g, Piece(w, uc, yc, 0.06f, oh, 0.1f), frame);
                     continue;
                 }
@@ -528,6 +542,15 @@ public partial class House : Node3D
                 Grid(right, side, 1.6f, 0.9f, 2.6f, 2f);
                 break;
             }
+            case Kind.Warehouse: // two loading doors and a door for people at the front, a strip of high windows
+                front.AddRange(new[] { O(1.5f, 5.5f, 0, 4.5f), O(W / 2 - 0.5f, W / 2 + 0.5f, 0, 2.25f), O(W - 5.5f, W - 1.5f, 0, 4.5f) });
+                back.Add(O(W / 2 - 2f, W / 2 + 2f, 0, 4.5f));
+                foreach (var u in new[] { 1.2f, 3.9f, 6.6f, 9.3f })
+                {
+                    left.Add(O(u, u + 1.8f, 4.6f, 5.6f));
+                    right.Add(O(u, u + 1.8f, 4.6f, 5.6f));
+                }
+                break;
             case Kind.Museum: // a tall hall: grand entrance, tall narrow windows
                 front.Add(O(W / 2 - 1.5f, W / 2 + 1.5f, 0, 4.5f));
                 foreach (var u in new[] { 1.5f, 4f, W - 5f, W - 2.5f }) front.Add(O(u, u + 1f, 1.2f, 4.8f));
@@ -627,6 +650,12 @@ public partial class House : Node3D
                 _ridge.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.06f, Height = 4f }, Position = new Vector3(W / 2 - 1.5f, WallTop + 2.2f, -D / 2 + 1.5f), MaterialOverride = metal });
                 MakeBox(_trim, new Vector3(0, Base + 2.75f, D / 2 + 0.7f), new Vector3(4f, 0.12f, 1.4f), metal); // entrance canopy
                 break;
+            case Kind.Warehouse: // skylights and roof vents
+                for (int i = 0; i < 4; i++)
+                    MakeBox(_ridge, new Vector3(-W / 2 + 2.5f + i * 3.3f, WallTop + 0.4f, 0), new Vector3(1.6f, 0.3f, D - 3f), Mat(new Color(0.6f, 0.72f, 0.78f), 0.1f, 0.3f));
+                foreach (var vx in new[] { -W / 2 + 2f, W / 2 - 2f })
+                    _ridge.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.5f, BottomRadius = 0.5f, Height = 1f }, Position = new Vector3(vx, WallTop + 0.75f, -D / 2 + 1.5f), MaterialOverride = metal });
+                break;
             case Kind.Museum: // a columned porch with steps and a pediment
             {
                 var stone = Mat(new Color(0.88f, 0.85f, 0.78f), 0.7f);
@@ -651,7 +680,7 @@ public partial class House : Node3D
         float iw = W - 2 * T, id = D - 2 * T;
         var stone = Mat(new Color(0.8f, 0.78f, 0.74f), 0.3f);
         var wood = Mat(new Color(0.6f, 0.42f, 0.26f), 0.6f);
-        MakeBox(_floors, new Vector3(0, Base + 0.01f, 0), new Vector3(iw, 0.02f, id), kind is Kind.Museum or Kind.Shop ? stone : wood);
+        MakeBox(_floors, new Vector3(0, Base + 0.01f, 0), new Vector3(iw, 0.02f, id), kind is Kind.Museum or Kind.Shop or Kind.Warehouse ? stone : wood);
 
         // Tall buildings are furnished on the top floor: that is the floor you look into with roofs hidden.
         float top = (Type.Floors - 1) * Type.FloorH;
@@ -714,6 +743,21 @@ public partial class House : Node3D
                         F(x, 0, z + 0.6f, 0.5f, 0.5f, 0.5f, new Color(0.2f, 0.3f, 0.45f));
                     }
                 break;
+            case Kind.Warehouse:
+                room = NewRoom(); // pallet racks full of boxes
+                var steel = new Color(0.2f, 0.35f, 0.6f);
+                for (int r = 0; r < 3; r++)
+                {
+                    float z = -4f + r * 2.6f;
+                    for (int lvl = 0; lvl < 3; lvl++) F(-1f, lvl * 1.5f + 1.3f, z, 9f, 0.08f, 1.1f, steel, 0.5f);
+                    foreach (var px in new[] { -5.5f, -1f, 3.5f }) F(px, 0, z, 0.1f, 4.4f, 1.1f, steel, 0.5f);
+                    for (int k = 0; k < 9; k++) F(-5f + k * 1f, (k % 3) * 1.5f, z, 0.8f, 0.9f, 0.9f, new Color(0.65f, 0.5f, 0.32f));
+                }
+                room = NewRoom(); // a forklift by the loading doors
+                F(4.5f, 0.3f, 3.8f, 1.2f, 0.9f, 2f, new Color(0.95f, 0.7f, 0.1f), 0.5f);
+                F(4.5f, 1.2f, 3.4f, 1.1f, 1.1f, 0.05f, dark, 0.4f);
+                F(4.5f, 0, 2.6f, 1f, 2.2f, 0.12f, dark, 0.4f);
+                break;
             case Kind.Museum:
                 room = NewRoom(); // statues on plinths
                 for (int k = 0; k < 4; k++)
@@ -730,6 +774,182 @@ public partial class House : Node3D
                 room = NewRoom(); // the centrepiece: a skeleton on a stand
                 F(0, 0, -4f, 5f, 0.4f, 1.6f, dark, 0.5f);
                 for (int k = 0; k < 9; k++) F(-2f + k * 0.5f, 1.4f + Mathf.Sin(k * 0.7f) * 0.3f, -4f, 0.12f, 0.9f - Mathf.Abs(k - 4) * 0.08f, 0.9f, new Color(0.9f, 0.87f, 0.8f), 0.6f);
+                break;
+        }
+    }
+
+    // ---------- parks ----------
+
+    // A small town park: gravel paths in a cross and a ring, a pond with a fountain, trees, benches, lamps, flower beds, a lawn.
+    void BuildPark()
+    {
+        _scaffold.Visible = _formwork.Visible = _rebar.Visible = _slab.Visible = false;
+        var gravel = Mat(new Color(0.78f, 0.74f, 0.64f), 0.95f);
+        var stone = Mat(new Color(0.74f, 0.73f, 0.69f), 0.7f);
+        var wood = Mat(new Color(0.5f, 0.35f, 0.22f), 0.8f);
+        var metal = Mat(new Color(0.2f, 0.22f, 0.24f), 0.4f, 0.6f);
+        var bark = Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
+        Color[] leaves = { new(0.2f, 0.38f, 0.15f), new(0.28f, 0.45f, 0.18f), new(0.35f, 0.42f, 0.15f), new(0.45f, 0.35f, 0.15f) };
+        Color[] flowers = { new(0.85f, 0.2f, 0.25f), new(0.95f, 0.8f, 0.2f), new(0.6f, 0.3f, 0.75f), new(0.95f, 0.55f, 0.65f) };
+        var pond = new Vector3(1.5f, 0, -1f);
+
+        _lawn = Pivot(this, Vector3.Zero);
+        MakeBox(_lawn, new Vector3(0, 0.02f, 0), new Vector3(W, 0.04f, D), Mat(new Color(0.36f, 0.53f, 0.25f), 0.95f));
+        foreach (var (x, z) in new[] { (-5.5f, 4f), (5.8f, 4.2f), (-5.6f, -4.4f) }) // flower beds
+        {
+            var bed = Pivot(_lawn, new Vector3(x, 0, z));
+            MakeBox(bed, new Vector3(0, 0.08f, 0), new Vector3(2.2f, 0.12f, 1.4f), Mat(new Color(0.3f, 0.22f, 0.15f), 1));
+            for (int k = 0; k < 8; k++)
+                bed.AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 0.18f, Height = 0.3f }, Position = new Vector3(-0.8f + (k % 4) * 0.55f, 0.25f, -0.35f + (k / 4) * 0.7f), MaterialOverride = Mat(flowers[(k + (int)x) & 3], 0.8f) });
+        }
+
+        // paths first: the entrance from the street, a cross, and a ring round the pond
+        void Path(Vector3 at, Vector3 size, float yaw = 0)
+        {
+            var n = Pivot(this, Vector3.Zero);
+            n.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Position = at, Rotation = new Vector3(0, yaw, 0), MaterialOverride = gravel });
+            _paths.Add(n);
+        }
+        Path(new Vector3(pond.X, 0.05f, (D / 2 + pond.Z + 4) / 2), new Vector3(1.8f, 0.04f, D / 2 - pond.Z - 4));
+        for (int i = 0; i < 16; i++)
+        {
+            float a = i * Mathf.Tau / 16;
+            Path(pond + new Vector3(Mathf.Cos(a) * 4f, 0.05f, Mathf.Sin(a) * 4f), new Vector3(1.4f, 0.04f, 1.75f), -a);
+        }
+        Path(new Vector3((-W / 2 + pond.X - 4) / 2, 0.05f, pond.Z), new Vector3(pond.X - 4 + W / 2, 0.04f, 1.4f));
+        Path(new Vector3(pond.X, 0.05f, (-D / 2 + pond.Z - 4) / 2), new Vector3(1.4f, 0.04f, pond.Z - 4 + D / 2));
+
+        // the pond basin goes in with the paths; the water, fountain and furniture come later
+        var basin = Pivot(this, Vector3.Zero);
+        basin.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 3.1f, BottomRadius = 3.1f, Height = 0.25f }, Position = pond + Vector3.Up * 0.1f, MaterialOverride = stone });
+        _paths.Add(basin);
+        _water = Pivot(this, Vector3.Zero);
+        _water.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 2.8f, BottomRadius = 2.8f, Height = 0.06f }, Position = pond + Vector3.Up * 0.24f, MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.2f, 0.38f, 0.45f), Roughness = 0.05f, Metallic = 0.2f } });
+        _water.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.15f, BottomRadius = 0.25f, Height = 1.4f }, Position = pond + Vector3.Up * 0.9f, MaterialOverride = stone });
+        _water.AddChild(new CpuParticles3D { Amount = 30, Lifetime = 1.1f, Position = pond + Vector3.Up * 1.6f, Direction = Vector3.Up, Spread = 15, InitialVelocityMin = 2, InitialVelocityMax = 3,
+            Mesh = new SphereMesh { Radius = 0.05f, Height = 0.1f, Material = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.92f, 1f, 0.7f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha } } });
+
+        // trees round the edges, a little different in every park
+        for (int i = 0, tries = 0; _plants.Count < 7 && tries < 200; tries++, i++) // keep looking until seven trees have a free spot
+        {
+            var at = new Vector3(_rng.RandfRange(-W / 2 + 1, W / 2 - 1), 0, _rng.RandfRange(-D / 2 + 1, D / 2 - 1));
+            if (at.DistanceTo(pond) < 5.5f || Mathf.Abs(at.X - pond.X) < 1.5f || Mathf.Abs(at.Z - pond.Z) < 1.5f) continue;
+            if (_plants.Any(t => t.Position.DistanceTo(at) < 2.8f)) continue; // and not inside each other
+            float size = _rng.RandfRange(0.6f, 1.1f);
+            var tree = Pivot(this, at);
+            MakeBox(tree, new Vector3(0, 1.4f * size, 0), new Vector3(0.3f, 2.8f, 0.3f) * size, bark);
+            tree.AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 1.6f * size, Height = 3.4f * size }, Position = new Vector3(0, 3.8f * size, 0), MaterialOverride = Mat(leaves[i % leaves.Length], 0.9f) });
+            _plants.Add(tree);
+        }
+
+        // benches and lamps round the ring
+        for (int i = 0; i < 6; i++)
+        {
+            float a = i * Mathf.Tau / 6 + 0.5f;
+            var spot = pond + new Vector3(Mathf.Cos(a), 0, Mathf.Sin(a)) * 5.3f;
+            var n = Pivot(this, spot);
+            n.Rotation = new Vector3(0, -a + Mathf.Pi / 2, 0);
+            if (i % 2 == 0)
+            {
+                MakeBox(n, new Vector3(0, 0.42f, 0), new Vector3(1.6f, 0.08f, 0.5f), wood);
+                MakeBox(n, new Vector3(0, 0.7f, 0.22f), new Vector3(1.6f, 0.45f, 0.06f), wood);
+                MakeBox(n, new Vector3(0, 0.2f, 0), new Vector3(1.4f, 0.4f, 0.4f), metal);
+            }
+            else
+            {
+                n.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.05f, BottomRadius = 0.07f, Height = 3.2f }, Position = new Vector3(0, 1.6f, 0), MaterialOverride = metal });
+                n.AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 0.22f, Height = 0.44f }, Position = new Vector3(0, 3.3f, 0), MaterialOverride = Mat(new Color(1f, 0.95f, 0.75f), 0.2f) });
+            }
+            _fittings.Add(n);
+        }
+    }
+
+    // Clearing strips the topsoil, paths and the pond basin go in, trees are planted and grow,
+    // water, benches and lamps follow, and the lawn and flower beds come last.
+    void ShowPark(int phase, float p)
+    {
+        float Stage(int i) => phase > i ? 1 : phase == i ? p : 0;
+        float clear = Stage(0), paths = Stage(1), plant = Stage(2), water = Stage(3), lawn = Stage(4);
+        _pit.Visible = true;
+        _pit.Scale = new Vector3(1, Mathf.Max(1 - 0.3f * clear + 0.3f * paths, 0.001f), 1); // dig a little, fill back up for the paths
+        Reveal(_paths, paths);
+        for (int i = 0; i < _plants.Count; i++)
+        {
+            float grow = Mathf.Clamp(plant * _plants.Count - i, 0, 1) * (0.55f + 0.45f * Mathf.Max(water, lawn)); // saplings grow into trees
+            _plants[i].Visible = grow > 0;
+            _plants[i].Scale = Vector3.One * Mathf.Max(grow, 0.001f);
+        }
+        _water.Visible = water > 0.3f;
+        Reveal(_fittings, (water - 0.3f) / 0.7f);
+        _lawn.Visible = lawn > 0;
+        _lawn.Scale = new Vector3(1, 1, Mathf.Max(lawn, 0.001f)); // the turf rolls out from the middle
+    }
+
+    // ---------- the plot's grounds ----------
+
+    // What surrounds a finished building: different for every type, and a little different on every plot.
+    void BuildLot()
+    {
+        var hedge = Mat(new Color(0.2f, 0.36f, 0.16f), 0.95f);
+        var stone = Mat(new Color(0.72f, 0.7f, 0.66f), 0.85f);
+        var asphalt = Mat(new Color(0.22f, 0.22f, 0.23f), 0.9f);
+        var line = Mat(new Color(0.92f, 0.92f, 0.88f), 0.6f);
+        var bush = Mat(new Color(0.24f, 0.42f, 0.18f), 0.9f);
+        float front = D / 2;
+        Color[] cars = { new(0.75f, 0.1f, 0.1f), new(0.15f, 0.25f, 0.55f), new(0.9f, 0.9f, 0.88f), new(0.12f, 0.12f, 0.13f), new(0.55f, 0.56f, 0.58f) };
+        void Car(Vector3 at, float yaw)
+        {
+            var c = Pivot(_lot, at);
+            c.Rotation = new Vector3(0, yaw, 0);
+            MakeBox(c, new Vector3(0, 0.55f, 0), new Vector3(4.2f, 0.65f, 1.8f), Mat(cars[_rng.RandiRange(0, cars.Length - 1)], 0.3f, 0.4f));
+            MakeBox(c, new Vector3(-0.3f, 1.1f, 0), new Vector3(2.2f, 0.5f, 1.6f), Mat(new Color(0.1f, 0.13f, 0.16f), 0.05f));
+        }
+        void Bush(Vector3 at, float r) => _lot.AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = r, Height = r * 1.6f }, Position = at + Vector3.Up * r * 0.6f, MaterialOverride = bush });
+
+        switch (Type.Kind)
+        {
+            case Kind.House: // front hedge with a gap for the path, a stone path to the door, bushes, sometimes a car in the drive
+                float gapX = Type.DoorX;
+                MakeBox(_lot, new Vector3((-W / 2 + gapX - 0.8f) / 2, 0.45f, front + 2.2f), new Vector3(gapX - 0.8f + W / 2, 0.9f, 0.6f), hedge);
+                MakeBox(_lot, new Vector3((W / 2 + gapX + 0.8f) / 2, 0.45f, front + 2.2f), new Vector3(W / 2 - gapX - 0.8f, 0.9f, 0.6f), hedge);
+                MakeBox(_lot, new Vector3(gapX, 0.03f, front + 1.3f), new Vector3(1.2f, 0.04f, 2.6f), stone);
+                for (int i = 0; i < 3; i++) Bush(new Vector3(_rng.RandfRange(-W / 2 + 1, gapX - 2), 0, front + _rng.RandfRange(0.6f, 1.6f)), _rng.RandfRange(0.4f, 0.7f));
+                if (_rng.Randf() < 0.6f) Car(new Vector3(W / 2 - 1.5f, 0, front + 1.4f), Mathf.Pi / 2);
+                break;
+            case Kind.Shop: // planters and a bike stand on the forecourt
+                foreach (var x in new[] { -W / 2 + 1f, W / 2 - 1f })
+                {
+                    MakeBox(_lot, new Vector3(x, 0.35f, front + 1.2f), new Vector3(1f, 0.7f, 1f), stone);
+                    Bush(new Vector3(x, 0.7f, front + 1.2f), 0.45f);
+                }
+                for (int i = 0; i < 4; i++) MakeBox(_lot, new Vector3(-2.5f + i * 0.7f, 0.4f, front + 1.6f), new Vector3(0.05f, 0.8f, 0.7f), Mat(new Color(0.3f, 0.3f, 0.32f), 0.4f, 0.6f));
+                break;
+            case Kind.Apartments: // bins by the door, bikes, a strip of hedge
+                for (int i = 0; i < 3; i++) MakeBox(_lot, new Vector3(-W / 2 + 1.5f + i * 0.9f, 0.55f, front + 1f), new Vector3(0.7f, 1.1f, 0.7f), Mat(new[] { new Color(0.2f, 0.3f, 0.6f), new Color(0.6f, 0.5f, 0.15f), new Color(0.2f, 0.2f, 0.22f) }[i], 0.6f));
+                MakeBox(_lot, new Vector3(W / 2 - 3f, 0.4f, front + 2.2f), new Vector3(5f, 0.8f, 0.5f), hedge);
+                break;
+            case Kind.Office: // a car park behind the building
+            {
+                float z = -D / 2 - 3.2f;
+                MakeBox(_lot, new Vector3(0, 0.02f, z), new Vector3(W, 0.04f, 5.6f), asphalt);
+                for (float x = -W / 2 + 2.5f; x < W / 2; x += 2.6f) MakeBox(_lot, new Vector3(x - 1.3f, 0.045f, z), new Vector3(0.1f, 0.01f, 5f), line);
+                for (int i = 0; i < 4; i++) if (_rng.Randf() < 0.7f) Car(new Vector3(-W / 2 + 2.5f + i * 2.6f, 0, z), Mathf.Pi / 2);
+                break;
+            }
+            case Kind.Warehouse: // a loading yard with lines, stacked pallets and a shipping container
+                MakeBox(_lot, new Vector3(0, 0.02f, front + 1.6f), new Vector3(W, 0.04f, 3.2f), asphalt);
+                foreach (var x in new[] { -W / 2 + 3.5f, W / 2 - 3.5f }) MakeBox(_lot, new Vector3(x, 0.045f, front + 1.6f), new Vector3(4.2f, 0.01f, 0.12f), Mat(new Color(0.95f, 0.8f, 0.1f), 0.6f));
+                for (int i = 0; i < 4; i++) MakeBox(_lot, new Vector3(W / 2 + 0.2f, 0.35f + (i % 2) * 0.75f, -D / 2 + 2f + (i / 2) * 1.3f), new Vector3(1.1f, 0.7f, 1.1f), Mat(new Color(0.65f, 0.5f, 0.32f), 0.9f));
+                MakeBox(_lot, new Vector3(-W / 2 - 0.2f, 1.3f, -D / 2 + 3.5f), new Vector3(1.2f, 2.6f, 6f), Mat(new[] { new Color(0.7f, 0.25f, 0.15f), new Color(0.2f, 0.4f, 0.55f) }[Seed % 2], 0.5f, 0.3f));
+                break;
+            case Kind.Museum: // flower beds and lamp posts flank the steps
+                foreach (var side in new[] { -1, 1 })
+                {
+                    float x = side * (W / 2 + 0.9f); // beside the building: the porch steps fill the front
+                    MakeBox(_lot, new Vector3(x, 0.12f, 0), new Vector3(1.4f, 0.24f, D - 2f), Mat(new Color(0.3f, 0.22f, 0.15f), 1));
+                    for (int k = 0; k < 8; k++) Bush(new Vector3(x, 0.2f, -D / 2 + 1.6f + k * (D - 3.2f) / 7), 0.24f);
+                    _lot.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.06f, BottomRadius = 0.08f, Height = 3.5f }, Position = new Vector3(side * (W / 2 - 0.6f), 1.75f, front + 1.4f), MaterialOverride = Mat(new Color(0.15f, 0.15f, 0.17f), 0.4f, 0.6f) });
+                }
                 break;
         }
     }
