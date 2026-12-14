@@ -5,6 +5,7 @@ using Godot;
 public partial class SiteRig : Node3D
 {
     public int Team;
+    public Color? Vest; // another company's crew wears its colour
     Vehicle _excavator, _truck, _mixer, _flatbed;
     Node3D _bricks, _tiles;
     Crew _crew;
@@ -57,7 +58,7 @@ public partial class SiteRig : Node3D
             _flatbed.CargoTiles.Visible = tiles;
         };
         foreach (var v in new[] { _excavator, _truck, _mixer, _flatbed }) AddChild(v);
-        AddChild(_crew = new Crew());
+        AddChild(_crew = new Crew { Vest = Vest });
         _bricks = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, false);
         _tiles = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, true);
         _bricks.RotationDegrees = _tiles.RotationDegrees = new Vector3(0, 90, 0);

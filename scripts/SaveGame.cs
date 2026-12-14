@@ -7,20 +7,30 @@ using System.Text.Json;
 // and a pending decision is never saved (the game saves again once it is answered).
 public class SaveGame
 {
-    public int Version = 1;
+    public const int CurrentVersion = 2; // 2: a town with several companies
+    public int Version = CurrentVersion;
     public double Day, NextOffer, NextRivalGrab, DayDone;
-    public int Money, Credit, Reputation, Built;
-    public bool Sandbox, Overtime;
+    public int NextId;
+    public bool Finished;
     public Dictionary<string, int> RivalHouses;
-    public long BuiltValue;
     public Dictionary<string, long> RivalValue;
-    public bool[] Open;
     public List<Plot> Plots;
     public List<Offer> Offers;
-    public List<BidData> Bids;
-    public List<Employee> Staff, Market;
-    public List<SiteData> Sites;
-    public List<ContractData> Backlog;
+    public List<CompanyData> Companies;
+
+    public class CompanyData
+    {
+        public string Name;
+        public int Shape, Color, Mark;
+        public int Money, Credit, Reputation, Built;
+        public long BuiltValue;
+        public bool Sandbox, Overtime, Bankrupt;
+        public bool[] Open;
+        public List<BidData> Bids;
+        public List<Employee> Staff, Market;
+        public List<SiteData> Sites;
+        public List<ContractData> Backlog;
+    }
 
     public record BidData(int Plot, int Price, Quality Quality);
     public record JobData(int Price, string Client, string Address, Quality Quality, int PhaseIndex, double PhaseDays, bool PhasePaid, int Type = 0, int Value = 0);
@@ -60,5 +70,12 @@ public class SaveGame
         Trace.Assert(back.Sites[0].Job == null || back.Sites[0].Job.Bank == back.Bank, "a loaded job pays from the loaded account");
         Trace.Assert(back.Staff.Select(e => e.Name + e.Team).SequenceEqual(c.Staff.Select(e => e.Name + e.Team)) && back.Overtime, "the crew survives a save");
         Trace.Assert(back.Plots.Select(p => p.Owner).SequenceEqual(c.Plots.Select(p => p.Owner)) && back.Offers.Count == c.Offers.Count, "the city survives a save");
+
+        // A joined player's copy is updated in place: the same site keeps the same job object, so the 3D rig doesn't restart.
+        var copy = Career.Load(FromJson(c.Save().ToJson()), 9);
+        var job = copy.Sites[0].Job;
+        c.Tick(0.3, _ => true);
+        copy.Town.Apply(FromJson(c.Save().ToJson()));
+        Trace.Assert(job == null || (copy.Sites[0].Job == job && job.PhaseDays == c.Sites[0].Job?.PhaseDays), "an update keeps the job and moves it on");
     }
 }

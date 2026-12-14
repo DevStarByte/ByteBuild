@@ -9,6 +9,8 @@ public partial class GameMenu : CanvasLayer
     public System.Func<string> Summary;  // where the game stands, shown on the pause board
     public bool Sandbox;                 // chosen on the new-company board
     public System.Action Continue;       // set when a saved game exists; fired when "Continue" is pressed
+    public bool Online;                  // a multiplayer game: no title board, and boards don't stop time
+    public Company Builder = Settings.Company; // whose name goes on the handover board
 
     const float BoardWidth = 480;
     static readonly float[] RenderScales = { 0.5f, 0.75f, 1f }, UiScales = { 0.85f, 1f, 1.2f };
@@ -45,7 +47,12 @@ public partial class GameMenu : CanvasLayer
         col.AddChild(_footer = Ui.Text("", Ui.Body, 14, Ui.Steel));
         _footer.AutowrapMode = TextServer.AutowrapMode.WordSmart;
 
-        ShowTitle();
+        if (Online)
+        {
+            _inGame = true;
+            _root.Visible = false;
+        }
+        else ShowTitle();
         // One entrance: the board slides in once, when the game opens.
         board.Position = new Vector2(-BoardWidth, 0);
         CreateTween().TweenProperty(board, "position:x", 0f, 0.45).SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
@@ -55,13 +62,13 @@ public partial class GameMenu : CanvasLayer
     {
         Board("ByteBuild", 108, $"Become the top builder of {Career.City}: build more value than any rival, keep a good name, and don't go bankrupt.", "Esc pauses the game.");
         _onTitle = true;
-        if (Continue != null) Items(("Continue", ContinueGame), ("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
-        else Items(("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
+        if (Continue != null) Items(("Continue", ContinueGame), ("New game", ShowCompany), ("Multiplayer", ShowMultiplayer), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
+        else Items(("New game", ShowCompany), ("Multiplayer", ShowMultiplayer), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
     }
 
     public void ShowPause()
     {
-        Board("Paused", 72, Summary?.Invoke(), "The game saves itself every day. Quit to title and pick Continue to carry on.");
+        Board(Online ? "Menu" : "Paused", 72, Summary?.Invoke(), Online ? "The game runs on while this board is open. Multiplayer games aren't saved." : "The game saves itself every day. Quit to title and pick Continue to carry on.");
         Items(("Resume", Resume), ("Settings", () => ShowSettings(ShowPause)), ("Quit to title", QuitToTitle), ("Quit game", Quit));
     }
 
@@ -177,6 +184,74 @@ public partial class GameMenu : CanvasLayer
         Started?.Invoke();
     }
 
+    // ---------- multiplayer ----------
+
+    string _code = ""; // the lobby code typed last, kept while the board redraws
+
+    void ShowMultiplayer()
+    {
+        var net = Net.Get(GetTree());
+        net.Changed = () => { if (net.Players.Count > 0) ShowLobby(); else ShowMultiplayer(); };
+        Board("Multiplayer", 72, "Two to four players, on the same network or over the internet. Pick the same team to run one company together; different teams compete for the town.",
+            $"You play as {Settings.Company.Name}. Change your name and logo under New game.");
+        _back = () => { _back = null; net.Changed = null; net.Leave(); ShowTitle(); };
+        if (net.Status != null)
+        {
+            var status = Ui.Text(net.Status, Ui.BodyMedium, 16, Ui.Orange);
+            status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            _body.AddChild(status);
+        }
+        var code = new LineEdit { Text = _code, PlaceholderText = "Lobby code, e.g. K3M9-PQ2", MaxLength = 40 };
+        code.TextChanged += t => _code = t;
+        code.TextSubmitted += _ => net.Join(_code);
+        Row("Join with the host's lobby code", code);
+        Items(("Join", () => net.Join(_code)), ("Host a game", () => { if (net.HostLobby()) ShowLobby(); else ShowMultiplayer(); }), ("Back", () => _back()));
+        Focus(code);
+    }
+
+    void ShowLobby()
+    {
+        var net = Net.I;
+        string info = !net.Host ? "Connected. Pick a team; the host starts the game."
+            : $"Lobby code {net.Code} for players on this network" + (net.InternetCode != null ? $", {net.InternetCode} for players on the internet." : ".");
+        Board("Lobby", 72, info, net.Status);
+        _back = () => { _back = null; net.Leave(); ShowMultiplayer(); };
+
+        var list = new VBoxContainer();
+        list.AddThemeConstantOverride("separation", 10);
+        foreach (var p in net.Players)
+        {
+            var row = new HBoxContainer();
+            row.AddThemeConstantOverride("separation", 10);
+            row.AddChild(new CompanyLogo { Company = new Company { Name = p.Name, Shape = p.Shape, Color = p.Color, Mark = p.Mark }, CustomMinimumSize = new Vector2(34, 34) });
+            var name = Ui.Text(p.Name + (p == net.Self ? " (you)" : ""), Ui.BodyMedium, 17, Ui.Graphite);
+            name.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            name.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+            row.AddChild(name);
+            if (p == net.Self) row.AddChild(Ui.Segments(Enumerable.Range(1, Net.Teams).Select(t => $"Team {t}").ToArray(), p.Team, net.PickTeam, out _));
+            else row.AddChild(Ui.Text($"Team {p.Team + 1}", Ui.Body, 16, Ui.Steel));
+            list.AddChild(row);
+        }
+        Row($"Players ({net.Players.Count} of {Net.MaxPlayers})", list);
+
+        var teams = net.TeamsInUse.Select(t => net.Players.Where(p => p.Team == t).Select(p => p.Name).ToList()).ToList();
+        var plan = Ui.Text(teams.Count == 1 ? "Everyone is on one team: you build one company together against the rivals."
+            : string.Join(" vs ", teams.Select(names => string.Join(" & ", names))) + ", plus the rival builders.", Ui.Body, 15, Ui.Steel);
+        plan.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _body.AddChild(plan);
+
+        if (net.Host) Row("Mode", Ui.Segments(new[] { "Career", "Sandbox" }, net.Sandbox ? 1 : 0, i => net.SetSandbox(i == 1), out _));
+        else _body.AddChild(Ui.Text($"Mode: {(net.Sandbox ? "Sandbox" : "Career")}", Ui.Body, 15, Ui.Steel));
+
+        if (net.Host)
+        {
+            var start = Items(("Start game", net.Start), ("Copy lobby code", () => DisplayServer.ClipboardSet(net.InternetCode ?? net.Code)), ("Leave", () => _back()));
+            start.Disabled = net.Players.Count < 2;
+            if (start.Disabled) start.TooltipText = "Waiting for a second player";
+        }
+        else Items(("Leave", () => _back()));
+    }
+
     // A symbol choice: a graphite frame marks the chosen one.
     static void Frame(Button b)
     {
@@ -246,15 +321,15 @@ public partial class GameMenu : CanvasLayer
         Board("Handed over", 72, $"{job.JobName} for {job.Client}, {job.Address}", null);
         var builder = new HBoxContainer();
         builder.AddThemeConstantOverride("separation", 14);
-        builder.AddChild(new CompanyLogo { Company = Settings.Company, CustomMinimumSize = new Vector2(48, 48) });
-        var builderName = Ui.Text(Settings.Company.Name, Ui.Display, 28, Ui.Graphite);
+        builder.AddChild(new CompanyLogo { Company = Builder, CustomMinimumSize = new Vector2(48, 48) });
+        var builderName = Ui.Text(Builder.Name, Ui.Display, 28, Ui.Graphite);
         builderName.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         builder.AddChild(builderName);
         _body.AddChild(builder);
 
         var rows = new System.Collections.Generic.List<(string, string)>
         {
-            ("Built in", $"{taken} days, planned {planned}"),
+            ("Built in", $"{taken} days, planned {planned:0.#}"),
             ("Contract", $"${job.Price:N0}"),
             ("Building costs", $"−${costs:N0}"),
         };
@@ -311,7 +386,7 @@ public partial class GameMenu : CanvasLayer
             c.QueueFree();
         }
         _root.Visible = true;
-        GetTree().Paused = true;
+        GetTree().Paused = !Online; // in multiplayer the town goes on for everyone else
     }
 
     void Row(string label, Control control)
@@ -372,6 +447,7 @@ public partial class GameMenu : CanvasLayer
 
     void QuitToTitle()
     {
+        Net.I?.Leave();
         GetTree().Paused = false;
         GetTree().ReloadCurrentScene();
     }

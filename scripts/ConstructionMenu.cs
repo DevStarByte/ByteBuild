@@ -46,7 +46,7 @@ public partial class ConstructionMenu : PanelContainer
 
         var builder = new HBoxContainer();
         builder.AddThemeConstantOverride("separation", 10);
-        builder.AddChild(_logo = new CompanyLogo { Company = Settings.Company, CustomMinimumSize = new Vector2(28, 28) });
+        builder.AddChild(_logo = new CompanyLogo { Company = Career.Company, CustomMinimumSize = new Vector2(28, 28) });
         builder.AddChild(_company = Ui.Text("", Ui.BodyMedium, 15, Ui.Graphite));
         _company.SizeFlagsVertical = SizeFlags.ShrinkCenter;
         _company.SizeFlagsHorizontal = SizeFlags.ExpandFill;
@@ -171,14 +171,18 @@ public partial class ConstructionMenu : PanelContainer
 
     public void Refresh(System.Func<Site, string> waitingFor)
     {
-        _company.Text = Settings.Company.Name;
+        _company.Text = Career.Company.Name;
+        _logo.Company = Career.Company;
         _logo.QueueRedraw();
         _money.Text = $"${Career.Money:N0}";
         _money.LabelSettings.FontColor = Career.Money < 0 ? Ui.Orange : Ui.Graphite;
         _rep.Text = $"Reputation {Career.Reputation}";
         _costs.Text = Career.Sandbox ? "Sandbox" : $"Wages ${Career.DailyWages:N0} a day";
-        _day.Text = $"Day {(int)Career.Day + 1}";
-        _standing.Text = $"Value built: you {Career.Short(Career.BuiltValue)} · " + string.Join(" · ", Career.RivalValue.Select(r => $"{r.Key.Split(' ')[0]} {Career.Short(r.Value)}"));
+        var deciding = Career.Town.Deciding;
+        _day.Text = $"Day {(int)Career.Day + 1}" + (deciding != null && deciding != Career ? $" · waiting for {deciding.Company.Name} to decide" : "");
+        _standing.Text = $"Value built: you {Career.Short(Career.BuiltValue)} · "
+                         + string.Join(" · ", Career.Town.Companies.Where(c => c != Career).Select(c => $"{c.Company.Name.Split(' ')[0]} {Career.Short(c.BuiltValue)}")
+                             .Concat(Career.RivalValue.Select(r => $"{r.Key.Split(' ')[0]} {Career.Short(r.Value)}")));
         _overtime[Career.Overtime ? 1 : 0].ButtonPressed = true;
 
         var next = Enumerable.Range(0, Career.Districts.Length).FirstOrDefault(d => !Career.Open[d]);

@@ -15,7 +15,8 @@ public partial class Main : Node3D
     readonly List<Node3D> _forSale = new();
     readonly List<Label3D> _districtSigns = new();
     readonly Dictionary<int, Crew> _rivalCrews = new(); // a small crew on every site a rival is building
-    readonly List<SiteRig> _rigs = new();      // one per team, same order as Career.Sites
+    readonly Dictionary<(int company, int team), SiteRig> _rigs = new(); // one per team of every company
+    int _speedShown = 1; // multiplayer: the speed last shared, to tell a click here from a change made elsewhere
     StrategyCamera _camera;
     bool _ended;
     int _savedDay = -1;
@@ -48,6 +49,8 @@ public partial class Main : Node3D
             Crew.SelfCheck();
             Company.SelfCheck();
             Career.SelfCheck();
+            Town.SelfCheck();
+            Net.SelfCheck();
             SaveGame.SelfCheck();
             GD.Print("selftest OK");
             GetTree().Quit();
@@ -61,7 +64,9 @@ public partial class Main : Node3D
         var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
         if (shot != null) SaveFile = "user://career-dev.json"; // dev screenshots never touch the player's save
         int.TryParse(System.Environment.GetEnvironmentVariable("BYTEBUILD_SEED"), out var seed); // dev: pick the city for autoplay
-        _career = new Career(shot != null ? seed + 1 : (int)Time.GetTicksUsec()); // dev shots get the same street every time
+        bool online = Net.Online && (shot == null || shot[0] == "net");
+        if (online) _career = Net.I.StartTown(); // a multiplayer game: the town the lobby agreed on
+        else _career = new Career(shot != null ? seed + 1 : (int)Time.GetTicksUsec()) { Company = Settings.Company }; // dev shots get the same street every time
 
         BuildWorld();
         AddChild(_hud = new CanvasLayer());
@@ -78,11 +83,13 @@ public partial class Main : Node3D
         // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [waitSeconds] [noroof] [close]" renders that stage to a PNG and quits;
         // BYTEBUILD_SHOT="<menu|company|pause|settings|summary|street> <file.png> [waitSeconds]" renders that board or the street.
         if (shot == null) Settings.Load(); // dev shots keep default settings so they stay comparable
-        if (shot == null || Boards.Contains(shot[0]))
+        if (shot == null || Boards.Contains(shot[0]) || shot[0] == "net")
         {
-            _hud.Visible = false;
+            _hud.Visible = online;
             AddChild(_gameMenu = new GameMenu
             {
+                Online = online,
+                Builder = _career.Company,
                 Started = () =>
                 {
                     _hud.Visible = true;
@@ -93,7 +100,13 @@ public partial class Main : Node3D
             });
         }
 
-        if (shot != null) TakeShot(shot);
+        if (online) Net.I.Lost = () =>
+        {
+            _ended = true;
+            _gameMenu.ShowEnd("The host left", $"The game ended on day {(int)_career.Day + 1}. You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}.");
+        };
+        if (shot?[0] == "net") Callable.From(() => NetTest(shot)).CallDeferred(); // after the scene is set up: Net joins the root
+        else if (shot != null) TakeShot(shot);
     }
 
     void LoadGame()
@@ -110,13 +123,14 @@ public partial class Main : Node3D
         _menu.Career = _career;
         _notices.Career = _career;
         _minimap.Career = _career;
+        _gameMenu.Builder = _career.Company;
         _hud.Visible = true;
     }
 
     // Once a game day, when no question is waiting (a waiting decision holds code and can't be saved).
     void AutoSave()
     {
-        if (_career.Pending != null || (int)_career.Day == _savedDay) return;
+        if (Net.Online || _career.Pending != null || (int)_career.Day == _savedDay) return; // a multiplayer game isn't saved
         _savedDay = (int)_career.Day;
         using var f = FileAccess.Open(SaveFile, FileAccess.ModeFlags.Write);
         f?.StoreString(_career.Save().ToJson());
@@ -166,12 +180,70 @@ public partial class Main : Node3D
         };
     }
 
+    // Dev only: BYTEBUILD_SHOT="net host|join|coop <seconds>" plays a multiplayer game against another copy on this computer:
+    // host waits for a player and starts, join/coop connect to 127.0.0.1 (coop picks the host's team). Both bid on every
+    // tender, then print what they see and quit, so the two outputs can be compared.
+    void NetTest(string[] a)
+    {
+        var net = Net.Get(GetTree());
+        double seconds = a.Length > 2 ? double.Parse(a[2], System.Globalization.CultureInfo.InvariantCulture) : 30;
+        var timer = new Timer { WaitTime = 0.2, Autostart = true, ProcessMode = ProcessModeEnum.Always };
+        AddChild(timer);
+        if (!Net.Online)
+        {
+            if (a[1] == "host") net.HostLobby();
+            else net.Join("127.0.0.1");
+            timer.Timeout += () =>
+            {
+                if (a[1] == "coop" && net.Self is { Team: not 0 }) net.PickTeam(0);
+                if (a[1] == "host" && net.Players.Count >= 2 && (System.Environment.GetEnvironmentVariable("BYTEBUILD_NET_COOP") == null || net.TeamsInUse.Count == 1))
+                    net.Start();
+            };
+            return;
+        }
+        _gameMenu.Dismiss();
+        if (a[1] == "host") _speed.Set(3);
+        double end = Time.GetTicksMsec() + seconds * 1000;
+        timer.Timeout += () =>
+        {
+            var c = _career;
+            if (c.Pending != null) c.Decide(0);
+            foreach (var o in c.Offers.ToList())
+                if (c.BidFor(o.Plot) == null) c.PlaceBid(o, a[1] == "host" ? 1.0 : 0.9, Quality.Standard);
+            if (c.Market.FirstOrDefault(e => e.Skill >= 4) is { } good && c.Staff.Count < 8) c.Hire(good);
+            if (Time.GetTicksMsec() < end) return;
+            GD.Print($"NET {a[1]} day {(int)c.Day} speed {_speed.Index} me={c.Company.Name} " + string.Join(" | ", c.Town.Companies.Select(x =>
+                $"{x.Company.Name}: ${x.Money} built {x.Built} jobs {x.Sites.Count(s => s.Job != null)}+{x.Backlog.Count} bids {x.Bids.Count} staff {x.Staff.Count}"))
+                + $" | plots mine {c.Plots.Count(p => p.Owner == PlotOwner.Player && p.Company == c.Index)} others {c.Plots.Count(p => p.Owner == PlotOwner.Player && p.Company != c.Index)} rival {c.Plots.Count(p => p.Owner == PlotOwner.Rival)}");
+            if (a.Length > 3) GetViewport().GetTexture().GetImage().SavePng(a[3]);
+            net.Leave();
+            GetTree().Quit();
+        };
+    }
+
     string PauseSummary()
     {
         var jobs = _career.Sites.Where(s => s.Job != null).Select(s => $"{s.Job.Address}: {(s.Job.Done ? "done" : $"{s.Job.Current.Name} {s.Job.Progress:P0}")}").ToList();
         return $"Day {(int)_career.Day + 1}, ${_career.Money:N0} in the bank, reputation {_career.Reputation}. "
                + (jobs.Count == 0 ? "No job on site." : string.Join("; ", jobs) + ".")
-               + $" You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}; the best rival {Career.Short(_career.BestRivalValue)}.";
+               + $" You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}. " + Standings() + ".";
+    }
+
+    // Everyone else in the race: other companies, then the AI rivals.
+    string Standings() => string.Join(", ", _career.Town.Companies.Where(c => c != _career).Select(c => $"{c.Company.Name} {c.Built} ({Career.Short(c.BuiltValue)}{(c.Bankrupt ? ", bankrupt" : "")})")
+        .Concat(_career.RivalHouses.Select(r => $"{r.Key} {r.Value} ({Career.Short(_career.RivalValue[r.Key])})")));
+
+    SiteRig Rig(Career company, Site site)
+    {
+        if (_rigs.TryGetValue((company.Index, site.Team), out var rig)) return rig;
+        rig = new SiteRig
+        {
+            Team = site.Team, Position = new Vector3(0, 0, -1000), // out of sight until its first job
+            Vest = company == _career ? null : CompanyLogo.Palette[Mathf.Clamp(company.Company.Color, 0, CompanyLogo.Palette.Length - 1)],
+        };
+        AddChild(rig);
+        _rigs[(company.Index, site.Team)] = rig;
+        return rig;
     }
 
     // The town's fixed geography, shared by the world and the minimap.
@@ -186,7 +258,7 @@ public partial class Main : Node3D
 
     void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + (_career.Plots[plot].Across ? -4 : 4));
 
-    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street", "auto", "end", "clicks" };
+    static readonly string[] Boards = { "lobby", "menu", "company", "pause", "settings", "summary", "street", "auto", "end", "clicks" };
 
     async void TakeShot(string[] a)
     {
@@ -201,6 +273,12 @@ public partial class Main : Node3D
                 (GetViewport().GuiGetFocusOwner() as Button)?.EmitSignal(BaseButton.SignalName.Pressed);
             }
             if (a[0] == "company") _gameMenu.ShowCompany();
+            if (a[0] == "lobby") // dev: Multiplayer, Host a game
+                foreach (var text in new[] { "Multiplayer", "Host a game" })
+                {
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    _gameMenu.FindChildren("*", nameof(Button), true, false).OfType<Button>().First(x => x.Text == text && x.IsVisibleInTree()).EmitSignal(BaseButton.SignalName.Pressed);
+                }
             if (a[0] == "settings") _gameMenu.ShowSettings(_gameMenu.ShowPause);
             if (a[0] == "summary")
             {
@@ -281,20 +359,30 @@ public partial class Main : Node3D
     public override void _Process(double delta)
     {
         if (_menu == null) return;
-        double speed = _career.Pending != null ? 0 : _speed.Speed; // a waiting decision stops the sites
-        double dt = delta * speed; // machines, crew and the calendar all follow game speed
-        while (_rigs.Count < _career.Sites.Count)
+        var town = _career.Town;
+        bool online = Net.Online;
+        if (online) // one speed for everyone: a click here goes to the others, a change made elsewhere shows here
         {
-            var rig = new SiteRig { Team = _rigs.Count, Position = new Vector3(0, 0, -1000) }; // out of sight until its first job
-            AddChild(rig);
-            _rigs.Add(rig);
+            if (_speed.Index != _speedShown) Net.I.SetSpeed(_speed.Index);
+            else if (Net.I.Speed != _speed.Index) _speed.Set(Net.I.Speed);
+            _speedShown = _speed.Index;
         }
-        _career.Tick(dt / _daySeconds, site => _rigs[site.Team].WaitingFor(site.Job) == null); // work waits for machines and deliveries
+        double speed = town.Deciding != null ? 0 : _speed.Speed; // a waiting decision stops the sites
+        double dt = delta * speed; // machines, crew and the calendar all follow game speed
+        if (!online || Net.IsHost)
+            town.Tick(dt / _daySeconds, (c, site) => Rig(c, site).WaitingFor(site.Job) == null); // work waits for machines and deliveries
+        else if (!town.Finished) town.Day += dt / _daySeconds; // the host runs the game; between its updates the clock runs on here
+        if (online) Net.I.Send(delta);
 
         ShowStreet((float)dt);
         Vehicle.TimeScale = speed;
-        foreach (var site in _career.Sites) _rigs[site.Team].Tick(dt, site, _career, _rigs[site.Team].WaitingFor(site.Job));
-        _menu.Refresh(site => _rigs[site.Team].WaitingFor(site.Job));
+        foreach (var c in town.Companies)
+            foreach (var site in c.Sites)
+            {
+                var rig = Rig(c, site);
+                rig.Tick(dt, site, c, rig.WaitingFor(site.Job));
+            }
+        _menu.Refresh(site => Rig(_career, site).WaitingFor(site.Job));
         _notices.Watch();
 
         if (!_ended) AutoSave();
@@ -305,7 +393,7 @@ public partial class Main : Node3D
             _ended = true;
             DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(SaveFile)); // a finished game can't be continued
             _gameMenu.ShowEnd("Bankrupt", $"Day {(int)_career.Day + 1}. The crew's wages took the account past the ${_career.Bank.Credit:N0} the bank would lend. "
-                                          + $"You built {_career.Built} buildings in {Career.City}.");
+                                          + $"You built {_career.Built} buildings in {Career.City}." + (online && town.Active.Any() ? " The others play on; you can watch." : ""));
         }
         else if (!_ended && _career.Finished)
         {
@@ -314,7 +402,7 @@ public partial class Main : Node3D
             bool won = _career.Won;
             _gameMenu.ShowEnd(won ? $"Top builder of {Career.City}" : "Outbuilt",
                 $"{Career.City} is built up on day {(int)_career.Day + 1}. You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}; "
-                + string.Join(", ", _career.RivalHouses.Select(r => $"{r.Key} {r.Value} ({Career.Short(_career.RivalValue[r.Key])})")) + ". "
+                + Standings() + ". "
                 + (_career.BuiltValue > _career.BestRivalValue && !won ? $"But your reputation is below {Career.WinReputation}: too many late handovers. " : "")
                 + $"Bank: ${_career.Money:N0}, reputation {_career.Reputation}.");
         }
@@ -351,7 +439,7 @@ public partial class Main : Node3D
         for (int i = 0; i < _houses.Count; i++)
         {
             var plot = _career.Plots[i];
-            var job = _career.Sites.FirstOrDefault(s => s.Plot == i)?.Job;
+            var job = _career.Town.Companies.SelectMany(c => c.Sites).FirstOrDefault(s => s.Plot == i)?.Job;
             var (phase, p) = plot.Complete ? (Construction.HousePhases.Length, 1f)
                 : plot.Owner == PlotOwner.Rival ? Construction.StageAt(_career.Day - plot.RivalStart, Career.RivalPace, BuildingType.All[plot.Type].Phases)
                 : job != null ? (job.PhaseIndex, (float)job.Progress)
@@ -368,10 +456,13 @@ public partial class Main : Node3D
 
             var offer = _career.Offers.FirstOrDefault(o => o.Plot == i);
             _forSale[i].Visible = plot.Owner == PlotOwner.Empty;
-            bool waiting = plot.Owner == PlotOwner.Player && job == null && !plot.Complete; // won, waiting for a free team
-            _labels[i].Visible = !plot.Complete && (plot.Owner != PlotOwner.Player || waiting);
+            bool mine = plot.Owner == PlotOwner.Player && plot.Company == _career.Index;
+            var other = plot.Owner == PlotOwner.Player && !mine && plot.Company >= 0 && plot.Company < _career.Town.Companies.Count ? _career.Town.Companies[plot.Company] : null;
+            bool waiting = mine && job == null && !plot.Complete; // won, waiting for a free team
+            _labels[i].Visible = !plot.Complete && (plot.Owner != PlotOwner.Player || waiting || other != null);
             string address = _career.Address(i);
             _labels[i].Text = waiting ? $"{address}\nYour next job"
+                : other != null ? $"{other.Company.Name}\nbuilding"
                 : plot.Owner == PlotOwner.Rival ? $"{plot.Rival}\nbuilding"
                 : _career.BidFor(i) is { } bid ? $"{address}\nYour bid: ${bid.Price:N0}"
                 : offer != null ? $"{address}\nTender: budget ${offer.Budget:N0}"

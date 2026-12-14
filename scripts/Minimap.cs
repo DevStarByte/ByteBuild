@@ -48,6 +48,9 @@ public partial class Minimap : PanelContainer
         _map.QueueRedraw();
     }
 
+    static Color Colour(Career company) => CompanyLogo.Palette[Mathf.Clamp(company.Company.Color, 0, CompanyLogo.Palette.Length - 1)];
+    static string Short(string name) => name.Split(' ')[0] is var w && w.Length > 9 ? w[..9] : name.Split(' ')[0];
+
     static Vector2 ToMap(float x, float z) => new((x - World.Position.X) / World.Size.X * Side, (z - World.Position.Y) / World.Size.Y * Side);
     static Vector3 ToWorld(Vector2 p) => new(World.Position.X + p.X / Side * World.Size.X, 0, World.Position.Y + p.Y / Side * World.Size.Y);
     static float MapScale => Side / World.Size.X;
@@ -74,6 +77,7 @@ public partial class Minimap : PanelContainer
             var r = new Rect2(ToMap(p.X - 7, p.Z - 6), new Vector2(14, 12) * MapScale);
             Color c = p.Owner switch
             {
+                PlotOwner.Player when p.Company != Career.Index && p.Company >= 0 && p.Company < Career.Town.Companies.Count => Colour(Career.Town.Companies[p.Company]),
                 PlotOwner.Player => Mine,
                 PlotOwner.Rival => RivalColours[System.Array.IndexOf(Career.Rivals, p.Rival) % RivalColours.Length],
                 _ => Career.Open[p.District] ? FreePlot : Closed,
@@ -94,7 +98,8 @@ public partial class Minimap : PanelContainer
 
         // a small legend under the map lines up with the colours
         float y = Side - 14;
-        var items = new (string, Color)[] { ("you", Mine), ("Ironclad", RivalColours[0]), ("Hartley", RivalColours[1]) };
+        var items = Career.Town.Companies.Where(c => c != Career).Select(c => (Short(c.Company.Name), Colour(c)))
+            .Prepend(("you", Mine)).Append(("Ironclad", RivalColours[0])).Append(("Hartley", RivalColours[1])).ToArray();
         float x = 6;
         foreach (var (name, colour) in items)
         {

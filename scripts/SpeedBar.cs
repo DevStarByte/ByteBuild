@@ -5,6 +5,7 @@ public partial class SpeedBar : PanelContainer
 {
     static readonly double[] Speeds = { 0, 1, 5, 25 };
     public double Speed => Speeds[_index];
+    public int Index => _index;
 
     int _index = 1, _resume = 1;
     Button[] _buttons;

@@ -1,0 +1,394 @@
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text.Json;
+using Godot;
+
+// Multiplayer, on the same network or over the internet. One player hosts: their game runs the town and sends it
+// to the others a few times a second; joined players send what they click. Players on the same team run one
+// company together, teams compete for the town. Lives under the root, so it survives the reload that starts the game.
+public partial class Net : Node
+{
+    public const int Port = 24680, MaxPlayers = 4, Teams = 4;
+    const double SendEvery = 0.25; // seconds between updates to the joined players
+
+    public class Player
+    {
+        public long Peer;
+        public string Name;
+        public int Shape, Color, Mark, Team;
+    }
+
+    public static Net I { get; private set; }
+    public static bool Online => I?.Started == true; // a multiplayer game is running
+    public static bool IsHost => I?.Host == true;
+
+    public List<Player> Players = new();
+    public bool Host, Started, Sandbox;
+    public int Seed, Speed = 1;
+    public string Code, InternetCode; // lobby codes for the same network and, if the router opens the port, the internet
+    public string Status;             // a line for the lobby board: connecting, errors
+    public System.Action Changed;     // the lobby changed
+    public System.Action Lost;        // the host went away during the game
+    public Town Town;
+    public Career Mine;               // the company this player runs
+
+    static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
+    double _sendIn;
+    Upnp _upnp;
+
+    public static Net Get(SceneTree tree)
+    {
+        if (I != null) return I;
+        I = new Net { Name = "Net", ProcessMode = ProcessModeEnum.Always };
+        tree.Root.AddChild(I);
+        return I;
+    }
+
+    public override void _Ready()
+    {
+        Multiplayer.PeerDisconnected += id =>
+        {
+            if (!Host) return;
+            if (!Started) Players.RemoveAll(p => p.Peer == id);
+            else if (Players.FirstOrDefault(p => p.Peer == id) is { } gone) // their company stays in the game
+                foreach (var c in Town.Active.Where(c => c.Index == CompanyOf(gone.Team))) c.Post($"{gone.Name} left the game", "Their company stays in the town.");
+            SendLobby();
+        };
+        Multiplayer.ConnectedToServer += () => RpcId(1, MethodName.Hello, JsonSerializer.Serialize(Me(0), Json));
+        Multiplayer.ConnectionFailed += () => Fail("Could not reach the host. Check the code; over the internet the host's router must let the game through.");
+        Multiplayer.ServerDisconnected += () =>
+        {
+            if (Started) Lost?.Invoke();
+            else Fail("The host closed the lobby.");
+        };
+    }
+
+    static Player Me(long peer) => new()
+    {
+        Peer = peer, Name = Settings.Company.Name, Shape = Settings.Company.Shape, Color = Settings.Company.Color, Mark = Settings.Company.Mark,
+    };
+
+    public Player Self => Players.FirstOrDefault(p => p.Peer == Multiplayer.GetUniqueId());
+
+    // ---------- lobby ----------
+
+    public bool HostLobby()
+    {
+        Leave();
+        var peer = new ENetMultiplayerPeer();
+        var err = peer.CreateServer(Port, MaxPlayers - 1);
+        if (err != Error.Ok)
+        {
+            Status = $"Could not open port {Port} ({err}). Is another game hosting on this computer?";
+            return false;
+        }
+        Multiplayer.MultiplayerPeer = peer;
+        Host = true;
+        Players = new() { Me(1) };
+        Code = Encode(LanAddress());
+        Status = "Looking for a way through your router for players on the internet…";
+        var upnp = _upnp = new Upnp();
+        System.Threading.Tasks.Task.Run(() => // asking the router can take a few seconds
+        {
+            string ext = null;
+            if (upnp.Discover(2000, 2, "InternetGatewayDevice") == (int)Upnp.UpnpResult.Success && upnp.GetGateway()?.IsValidGateway() == true
+                && upnp.AddPortMapping(Port, Port, "ByteBuild", "UDP", 0) == (int)Upnp.UpnpResult.Success)
+                ext = upnp.QueryExternalAddress();
+            Callable.From(() =>
+            {
+                if (_upnp != upnp) return; // left the lobby meanwhile
+                InternetCode = Encode(ext);
+                Status = InternetCode != null ? null : $"Your router didn't open the game to the internet: players there can't join unless UDP port {Port} is forwarded to this computer.";
+                Changed?.Invoke();
+            }).CallDeferred();
+        });
+        return true;
+    }
+
+    public void Join(string code)
+    {
+        Leave();
+        var address = Decode(code);
+        if (address == null)
+        {
+            Fail("That code doesn't look right. It has 7 letters and numbers, like K3M9-PQ2.");
+            return;
+        }
+        var peer = new ENetMultiplayerPeer();
+        if (peer.CreateClient(address, Port) != Error.Ok)
+        {
+            Fail("Could not start the connection.");
+            return;
+        }
+        Multiplayer.MultiplayerPeer = peer;
+        Status = "Connecting…";
+        Changed?.Invoke();
+    }
+
+    // Back to playing alone: closes the connection and the router's port.
+    public void Leave()
+    {
+        if (Multiplayer.MultiplayerPeer is ENetMultiplayerPeer peer) peer.Close();
+        Multiplayer.MultiplayerPeer = new OfflineMultiplayerPeer();
+        if (_upnp is { } upnp)
+        {
+            _upnp = null;
+            System.Threading.Tasks.Task.Run(() => upnp.DeletePortMapping(Port, "UDP"));
+        }
+        Host = Started = false;
+        Players = new();
+        Code = InternetCode = Status = null;
+        Town = null;
+        Mine = null;
+    }
+
+    void Fail(string why)
+    {
+        Leave();
+        Status = why;
+        Changed?.Invoke();
+    }
+
+    public void PickTeam(int team)
+    {
+        if (Host) ChangeTeam(team);
+        else RpcId(1, MethodName.ChangeTeam, team);
+    }
+
+    public void SetSandbox(bool on)
+    {
+        Sandbox = on;
+        SendLobby();
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    void Hello(string json)
+    {
+        long peer = Multiplayer.GetRemoteSenderId();
+        if (!Host) return;
+        var p = JsonSerializer.Deserialize<Player>(json, Json);
+        if (Started || Players.Count >= MaxPlayers || p == null)
+        {
+            (Multiplayer.MultiplayerPeer as ENetMultiplayerPeer)?.DisconnectPeer((int)peer);
+            return;
+        }
+        // Another machine's name and logo: clean them like the new-company board does.
+        p.Name = (p.Name ?? "").Trim();
+        if (p.Name.Length is 0 or > Company.MaxName) p.Name = "Builder";
+        p.Shape = Mathf.Clamp(p.Shape, 0, Company.Shapes - 1);
+        p.Color = Mathf.Clamp(p.Color, 0, Company.Colors - 1);
+        p.Mark = Mathf.Clamp(p.Mark, 0, Company.Marks - 1);
+        p.Peer = peer;
+        p.Team = Enumerable.Range(0, Teams).FirstOrDefault(t => Players.All(x => x.Team != t)); // a company of their own to start with
+        Players.Add(p);
+        SendLobby();
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    void ChangeTeam(int team)
+    {
+        if (!Host || Started) return;
+        long peer = Multiplayer.GetRemoteSenderId();
+        if (Players.FirstOrDefault(p => p.Peer == (peer == 0 ? 1 : peer)) is { } p) p.Team = Mathf.Clamp(team, 0, Teams - 1);
+        SendLobby();
+    }
+
+    void SendLobby()
+    {
+        if (!Host) return;
+        if (!Started) Rpc(MethodName.Lobby, JsonSerializer.Serialize(Players, Json), Sandbox);
+        Changed?.Invoke();
+    }
+
+    [Rpc(TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    void Lobby(string players, bool sandbox)
+    {
+        Players = JsonSerializer.Deserialize<List<Player>>(players, Json) ?? new();
+        Sandbox = sandbox;
+        Status = null;
+        Changed?.Invoke();
+    }
+
+    // ---------- the game ----------
+
+    public List<int> TeamsInUse => Players.Select(p => p.Team).Distinct().OrderBy(t => t).ToList();
+    public int CompanyOf(int team) => TeamsInUse.IndexOf(team);
+
+    public void Start()
+    {
+        if (!Host || Players.Count < 2) return;
+        int seed = (int)(new RandomNumberGenerator().Randi() >> 1);
+        string players = JsonSerializer.Serialize(Players, Json);
+        Rpc(MethodName.Begin, seed, players, Sandbox);
+        Begin(seed, players, Sandbox);
+    }
+
+    // Everyone, host included: the same seed and players, then the scene reloads and Main builds the shared town.
+    [Rpc(TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    void Begin(int seed, string players, bool sandbox)
+    {
+        Seed = seed;
+        Players = JsonSerializer.Deserialize<List<Player>>(players, Json) ?? new();
+        Sandbox = sandbox;
+        Started = true;
+        Changed = null; // the lobby board is about to go
+        GetTree().Paused = false;
+        GetTree().ReloadCurrentScene();
+    }
+
+    // The town every machine starts from: one company per team, named after its first player.
+    public Career StartTown()
+    {
+        Town = new Town(Seed) { Online = Host };
+        foreach (var team in TeamsInUse)
+        {
+            var lead = Players.First(p => p.Team == team);
+            string name = lead.Name;
+            for (int n = 2; Town.Companies.Any(c => c.Company.Name == name); n++) name = $"{lead.Name} {n}"; // two players kept the default name
+            var c = new Career(Town) { Company = new Company { Name = name, Shape = lead.Shape, Color = lead.Color, Mark = lead.Mark } };
+            if (Sandbox) c.StartSandbox();
+        }
+        Town.Begin();
+        Mine = Town.Companies[CompanyOf(Self?.Team ?? 0)];
+        if (!Host) Mine.Remote = (what, args) => RpcId(1, MethodName.Command, what, args);
+        Speed = 1;
+        return Mine;
+    }
+
+    public void SetSpeed(int speed)
+    {
+        Speed = speed;
+        if (!Host) RpcId(1, MethodName.Command, "speed", new double[] { speed });
+    }
+
+    // On the host: a joined player clicked something. Only their own company's actions count.
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    void Command(string what, double[] args)
+    {
+        if (!Host || Town == null || args == null || args.Length > 4) return;
+        var player = Players.FirstOrDefault(p => p.Peer == Multiplayer.GetRemoteSenderId());
+        if (player == null) return;
+        if (what == "speed" && args.Length == 1) Speed = Mathf.Clamp((int)args[0], 0, 3);
+        else if (CompanyOf(player.Team) is var i and >= 0 && !Town.Companies[i].Bankrupt) Town.Companies[i].Do(what, args);
+    }
+
+    // Sent alongside the town: what each player's own company was told, and the questions waiting anywhere.
+    public class Extras
+    {
+        public int Speed;
+        public List<string[]> Pending;  // per company: title, text, question number, choices; null when nothing waits
+        public List<Note> Events;
+        public List<HandoverData> Handovers;
+    }
+    public record Note(string Title, string Detail, bool Alert);
+    public record HandoverData(SaveGame.JobData Job, double Days, int DaysLate, int Penalty, int Reputation, int Bonus);
+
+    // Host, every frame: now and then the town goes out to everyone.
+    public void Send(double delta)
+    {
+        if (!Host || Town == null) return;
+        _sendIn -= delta;
+        if (_sendIn > 0) return;
+        _sendIn = SendEvery;
+        var game = Pack(Town.Save().ToJson());
+        var pending = Town.Companies.Select(c => c.Pending is { } d ? d.Choices.Select(x => x.Label).Prepend(c.Asked.ToString()).Prepend(d.Text).Prepend(d.Title).ToArray() : null).ToList();
+        var news = Town.Companies.Select(c =>
+        {
+            var x = new Extras
+            {
+                Speed = Speed, Pending = pending,
+                Events = c.SentEvents.Select(e => new Note(e.Title, e.Detail, e.Alert)).ToList(),
+                Handovers = c.SentHandovers.Select(h => new HandoverData(SaveGame.Pack(h.Job), h.Days, h.DaysLate, h.Penalty, h.Reputation, h.Bonus)).ToList(),
+            };
+            c.SentEvents.Clear();
+            c.SentHandovers.Clear();
+            return JsonSerializer.Serialize(x, Json);
+        }).ToList();
+        foreach (var p in Players.Where(p => p.Peer != 1 && Multiplayer.GetPeers().Contains((int)p.Peer)))
+            RpcId(p.Peer, MethodName.Update, game, news[CompanyOf(p.Team)]);
+    }
+
+    [Rpc(TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    void Update(byte[] game, string extras)
+    {
+        if (Host || Town == null) return;
+        var g = SaveGame.FromJson(Unpack(game));
+        while (Town.Companies.Count < g.Companies.Count) new Career(Town);
+        Town.Apply(g);
+        var x = JsonSerializer.Deserialize<Extras>(extras, Json);
+        Speed = x.Speed;
+        for (int i = 0; i < Town.Companies.Count && i < x.Pending.Count; i++)
+        {
+            var c = Town.Companies[i];
+            var d = x.Pending[i];
+            if (d == null || d.Length < 3) c.Pending = null;
+            else if (c.Pending?.Title != d[0] || c.Pending.Text != d[1] || c.Asked.ToString() != d[2]) // a new question; the same one keeps its object so the card isn't rebuilt
+            {
+                c.Pending = new Decision(d[0], d[1], d.Skip(3).Select(label => new Choice(label, () => { })).ToArray());
+                c.Asked = int.TryParse(d[2], out var n) ? n : 0;
+            }
+        }
+        foreach (var e in x.Events) Mine.Events.Add((e.Title, e.Detail, e.Alert));
+        foreach (var h in x.Handovers) Mine.Handovers.Enqueue(new Handover(SaveGame.Unpack(h.Job, Mine.Bank), h.Days, h.DaysLate, h.Penalty, h.Reputation, h.Bonus));
+    }
+
+    static byte[] Pack(string text)
+    {
+        using var mem = new MemoryStream();
+        using (var zip = new GZipStream(mem, CompressionLevel.Fastest)) zip.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        return mem.ToArray();
+    }
+
+    static string Unpack(byte[] data)
+    {
+        using var zip = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+        using var reader = new StreamReader(zip);
+        return reader.ReadToEnd();
+    }
+
+    // ---------- lobby codes ----------
+
+    // A code is the host's IPv4 address in 7 letters and digits (no I, L, O or U, so it reads aloud safely).
+    const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+    public static string Encode(string ip)
+    {
+        if (ip == null || !System.Net.IPAddress.TryParse(ip, out var a) || a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return null;
+        long n = a.GetAddressBytes().Aggregate(0L, (acc, b) => acc << 8 | b);
+        var c = new char[7];
+        for (int i = 6; i >= 0; i--, n >>= 5) c[i] = Alphabet[(int)(n & 31)];
+        return $"{new string(c, 0, 4)}-{new string(c, 4, 3)}";
+    }
+
+    // Takes a code, or a plain address typed in instead.
+    public static string Decode(string code)
+    {
+        code = (code ?? "").Trim();
+        if (code == "localhost" || (System.Net.IPAddress.TryParse(code, out var typed) && typed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && code.Count(ch => ch == '.') == 3)) return code;
+        var chars = code.ToUpperInvariant().Replace('O', '0').Replace('I', '1').Replace('L', '1').Where(char.IsLetterOrDigit).ToArray();
+        if (chars.Length != 7 || chars.Any(ch => !Alphabet.Contains(ch))) return null;
+        long n = chars.Aggregate(0L, (acc, ch) => acc << 5 | (long)Alphabet.IndexOf(ch));
+        if (n >> 32 != 0) return null;
+        return $"{n >> 24 & 255}.{n >> 16 & 255}.{n >> 8 & 255}.{n & 255}";
+    }
+
+    // This computer's address on the local network.
+    static string LanAddress()
+    {
+        var ips = IP.GetLocalAddresses().Where(a => System.Net.IPAddress.TryParse(a, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !a.StartsWith("127.")).ToList();
+        return ips.FirstOrDefault(a => a.StartsWith("192.168.") || a.StartsWith("10.") || System.Text.RegularExpressions.Regex.IsMatch(a, @"^172\.(1[6-9]|2\d|3[01])\.")) ?? ips.FirstOrDefault() ?? "127.0.0.1";
+    }
+
+    public static void SelfCheck()
+    {
+        foreach (var ip in new[] { "192.168.1.20", "10.0.0.1", "255.255.255.255", "0.0.0.0", "84.17.203.9" })
+            Trace.Assert(Decode(Encode(ip)) == ip, $"lobby code round trip {ip}");
+        Trace.Assert(Encode("192.168.1.20").Length == 8 && Decode(Encode("192.168.1.20").ToLowerInvariant().Replace("-", " ")) == "192.168.1.20", "codes forgive case and spacing");
+        Trace.Assert(Decode("hello") == null && Decode("ZZZZ-ZZZ") == null && Decode("") == null, "bad codes are refused");
+        Trace.Assert(Decode("127.0.0.1") == "127.0.0.1" && Decode("localhost") == "localhost", "a typed address works too");
+        Trace.Assert(Encode("::1") == null && Encode(null) == null, "only IPv4 makes a code");
+    }
+}
