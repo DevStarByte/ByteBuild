@@ -166,7 +166,7 @@ public partial class House : Node3D
         var wood = Mat(Wood, 0.8f);
 
         // Rafters stop at a ridge beam instead of crossing through each other.
-        MakeBox(_roof, ridge + new Vector3(0, -0.12f, 0), new Vector3(W + 0.6f, 0.24f, 0.1f), wood);
+        MakeBox(_gables, ridge + new Vector3(0, -0.12f, 0), new Vector3(W + 0.6f, 0.24f, 0.1f), wood); // goes up with the gables
         var rafters = new List<(Transform3D, Color)>();
         for (float x = -W / 2 - 0.2f; x <= W / 2 + 0.21f; x += 0.8f)
             foreach (var s in sides)
@@ -210,7 +210,7 @@ public partial class House : Node3D
             foreach (var gx in new[] { -W / 2 - 0.62f, W / 2 + 0.62f })   // barge boards along the gable edges
                 TBox(_ridge, new Transform3D(new Basis(Vector3.Right * 0.05f, n * 0.3f, along * (len + 0.05f)), ridge + dir * (len / 2) + n * 0.05f + new Vector3(gx, 0, 0)), trim);
             foreach (var gx in new[] { -W / 2 - 0.3f, W / 2 + 0.3f })     // soffit closing the underside of the gable overhang
-                TBox(_roof, new Transform3D(new Basis(Vector3.Right * 0.62f, n * 0.03f, along * len), ridge + dir * (len / 2) - n * 0.1f + new Vector3(gx, 0, 0)), trim);
+                TBox(_ridge, new Transform3D(new Basis(Vector3.Right * 0.62f, n * 0.03f, along * len), ridge + dir * (len / 2) - n * 0.1f + new Vector3(gx, 0, 0)), trim);
             MakeBox(_ridge, eave + new Vector3(0, -0.05f, s * 0.03f), new Vector3(W + 1.29f, 0.28f, 0.04f), trim);                         // fascia
             MakeBox(_ridge, new Vector3(0, eave.Y - 0.15f, s * (D / 2 + Overhang / 2)), new Vector3(W + 1.2f, 0.03f, Overhang), trim);       // soffit
             _ridge.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.08f, BottomRadius = 0.07f, Height = W + 1.3f }, Position = eave + new Vector3(0, -0.12f, s * 0.13f), RotationDegrees = new Vector3(0, 0, 90), MaterialOverride = metal }); // gutter

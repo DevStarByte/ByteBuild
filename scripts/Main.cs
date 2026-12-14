@@ -13,6 +13,7 @@ public partial class Main : Node3D
     House _house;
     Vehicle _excavator, _truck, _mixer, _flatbed;
     Node3D _bricks, _tiles;
+    Crew _crew;
     double _bucketT;
     bool _toTruck;
     float _truckLoad;
@@ -31,6 +32,7 @@ public partial class Main : Node3D
         if (OS.GetCmdlineUserArgs().Contains("--selftest"))
         {
             Construction.SelfCheck();
+            Crew.SelfCheck();
             Company.SelfCheck();
             GD.Print("selftest OK");
             GetTree().Quit();
@@ -89,6 +91,7 @@ public partial class Main : Node3D
         _site.PhasePaid = true;
         House.ShowRoofs = !a.Contains("noroof");
         if (a.Contains("roofclose")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(20, 4, 0); cam.Distance = 16; }
+        else if (a.Contains("crewclose")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(7, 1, 3); cam.Distance = 9; }
         else if (a.Contains("close")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(-2, 0, 9); cam.Distance = 14; }
         foreach (var h in _neighbours) h.ShowStage(Construction.HousePhases.Length, 1);
         float wait = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
@@ -108,6 +111,7 @@ public partial class Main : Node3D
 
         _house.ShowStage(_site.PhaseIndex, (float)_site.Progress);
         UpdateVehicles(delta * _speed.Speed); // machines stop and hurry with game time
+        _crew.Tick((float)(delta * _speed.Speed), _site.Started ? _site.PhaseIndex : -1, (float)_site.Progress, _waitingFor == null);
         _menu.Refresh(_day, _waitingFor);
         _notices.Watch();
 
@@ -211,6 +215,7 @@ public partial class Main : Node3D
             _flatbed.CargoTiles.Visible = tiles;
         };
         foreach (var v in new[] { _excavator, _truck, _mixer, _flatbed }) AddChild(v);
+        AddChild(_crew = new Crew());
         _bricks = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, false);
         _tiles = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, true);
         _bricks.RotationDegrees = _tiles.RotationDegrees = new Vector3(0, 90, 0);
