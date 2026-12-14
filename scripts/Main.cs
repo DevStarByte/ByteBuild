@@ -18,15 +18,20 @@ public partial class Main : Node3D
     float _truckLoad;
     int _delivered = -1; // phase whose materials the flatbed has already brought
     string _waitingFor;
-    double _day, _time;
-    Label _hud;
-    Button _accept;
+    double _day, _time, _signedDay = -1;
+    bool _handedOver;
+    CanvasLayer _hud;
+    ConstructionMenu _menu;
+    SpeedBar _speed;
+    Notices _notices;
+    GameMenu _gameMenu;
 
     public override void _Ready()
     {
         if (OS.GetCmdlineUserArgs().Contains("--selftest"))
         {
             Construction.SelfCheck();
+            Company.SelfCheck();
             GD.Print("selftest OK");
             GetTree().Quit();
             return;
@@ -39,22 +44,52 @@ public partial class Main : Node3D
         _house = new House { Seed = 99 };
         AddChild(_house);
         BuildVehicles();
-        BuildHud();
+        AddChild(_hud = new CanvasLayer());
+        _hud.AddChild(_menu = new ConstructionMenu { Site = _site });
+        _hud.AddChild(_speed = new SpeedBar());
+        _hud.AddChild(_notices = new Notices { Site = _site });
         AddChild(new StrategyCamera { Position = new Vector3(0, 0, 4) });
 
-        // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [waitSeconds] [noroof] [close]" renders that stage to a PNG and quits.
-        var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT");
-        if (shot != null) TakeShot(shot.Split(' '));
+        // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [waitSeconds] [noroof] [close]" renders that stage to a PNG and quits;
+        // BYTEBUILD_SHOT="<menu|company|pause|settings|summary> <file.png>" renders that board.
+        var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
+        if (shot == null) Settings.Load(); // dev shots keep default settings so they stay comparable
+        if (shot == null || Boards.Contains(shot[0]))
+        {
+            _hud.Visible = false;
+            AddChild(_gameMenu = new GameMenu
+            {
+                Started = () => _hud.Visible = true,
+                Summary = () => $"Paused on day {(int)_day + 1} with ${_site.Money:N0} in the bank. "
+                    + (!_site.Started ? "No contract signed yet." : _site.Done ? "The house is handed over." : $"{_site.Current.Name} is {_site.Progress:P0} done."),
+            });
+        }
+        if (shot != null) TakeShot(shot);
     }
+
+    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary" };
 
     async void TakeShot(string[] a)
     {
+        if (Boards.Contains(a[0]))
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (a[0] == "pause") _gameMenu.ShowPause();
+            if (a[0] == "company") _gameMenu.ShowCompany();
+            if (a[0] == "settings") _gameMenu.ShowSettings(_gameMenu.ShowPause);
+            if (a[0] == "summary") { _site.Accept(); _site.Advance(100); _gameMenu.ShowSummary(13.4); }
+            for (int i = 0; i < 90; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            GetViewport().GetTexture().GetImage().SavePng(a[1]);
+            GetTree().Quit();
+            return;
+        }
         _site.Accept();
         _site.PhaseIndex = int.Parse(a[0]);
         if (!_site.Done) _site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * _site.Current.Days;
         _site.PhasePaid = true;
         House.ShowRoofs = !a.Contains("noroof");
-        if (a.Contains("close")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(-2, 0, 9); cam.Distance = 14; }
+        if (a.Contains("roofclose")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(20, 4, 0); cam.Distance = 16; }
+        else if (a.Contains("close")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(-2, 0, 9); cam.Distance = 14; }
         foreach (var h in _neighbours) h.ShowStage(Construction.HousePhases.Length, 1);
         float wait = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
         await ToSignal(GetTree().CreateTimer(wait), SceneTreeTimer.SignalName.Timeout);
@@ -64,16 +99,24 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
-        if (_hud == null) return;
-        double days = delta / _daySeconds;
+        if (_menu == null) return;
+        double days = delta * _speed.Speed / _daySeconds;
         _day += days;
         _time += delta;
         _waitingFor = WaitingFor();
         if (_waitingFor == null) _site.Advance(days); // work only once the machines and materials are on site
 
         _house.ShowStage(_site.PhaseIndex, (float)_site.Progress);
-        UpdateVehicles(delta);
-        UpdateHud();
+        UpdateVehicles(delta * _speed.Speed); // machines stop and hurry with game time
+        _menu.Refresh(_day, _waitingFor);
+        _notices.Watch();
+
+        if (_site.Started && _signedDay < 0) _signedDay = _day;
+        if (_site.Done && !_handedOver && _gameMenu != null)
+        {
+            _handedOver = true;
+            _gameMenu.ShowSummary(_day - _signedDay);
+        }
     }
 
     public override void _UnhandledInput(InputEvent e)
@@ -271,32 +314,5 @@ public partial class Main : Node3D
         row.Visible = show;
         int n = row.GetChildCount();
         for (int i = 0; i < n; i++) row.GetChild<Node3D>(i).Visible = i < Mathf.CeilToInt(left * n);
-    }
-
-    void BuildHud()
-    {
-        var layer = new CanvasLayer();
-        AddChild(layer);
-        var panel = new PanelContainer { Position = new Vector2(16, 16) };
-        var box = new VBoxContainer();
-        _hud = new Label();
-        _accept = new Button { Text = $"Accept contract: family house (${Construction.ContractPrice:N0})" };
-        _accept.Pressed += () => { _site.Accept(); _accept.Visible = false; };
-        box.AddChild(_hud);
-        box.AddChild(_accept);
-        panel.AddChild(box);
-        layer.AddChild(panel);
-        UpdateHud();
-    }
-
-    void UpdateHud()
-    {
-        string status = !_site.Started ? "Waiting for a contract"
-            : _site.Done ? "House finished! Contract paid."
-            : $"{_site.Current.Name}: {_site.Progress:P0}  (phase cost ${_site.Current.Cost:N0})";
-        _hud.Text = $"ByteBuild Construction\nDay {(int)_day + 1}\nMoney: ${_site.Money:N0}\n{status}"
-            + (_waitingFor != null ? $"\n⏳ Waiting for {_waitingFor}" : "")
-            + (_site.Blocked != null ? $"\n⚠ {_site.Blocked}" : "")
-            + "\n\nWASD: move   Right mouse: rotate   Wheel: zoom   R: roofs on/off";
     }
 }
