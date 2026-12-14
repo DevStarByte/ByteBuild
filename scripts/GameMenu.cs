@@ -7,6 +7,7 @@ public partial class GameMenu : CanvasLayer
 {
     public System.Action Started;        // fired once when "New game" is pressed
     public System.Func<string> Summary;  // where the game stands, shown on the pause board
+    public bool Sandbox;                 // chosen on the new-company board
 
     const float BoardWidth = 480;
     static readonly float[] RenderScales = { 0.5f, 0.75f, 1f }, UiScales = { 0.85f, 1f, 1.2f };
@@ -50,7 +51,7 @@ public partial class GameMenu : CanvasLayer
 
     void ShowTitle()
     {
-        Board("ByteBuild", 108, "Take the contract, pay the crews, hand over the keys.", "Esc pauses the game.");
+        Board("ByteBuild", 108, $"Build more houses on {Career.Street} than your rivals, and don't go bankrupt.", "Esc pauses the game.");
         _onTitle = true;
         Items(("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
     }
@@ -91,6 +92,20 @@ public partial class GameMenu : CanvasLayer
                 view.QueueRedraw();
             }
         }
+
+        var modeNote = Ui.Text("", Ui.Body, 15, Ui.Steel);
+        modeNote.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        void Mode(int i)
+        {
+            Sandbox = i == 1;
+            modeNote.Text = Sandbox ? "$1,000,000 to start, no crew wages, no bankruptcy." : $"${Career.StartMoney:N0} to start. Your crew of four costs about $1,200 a day; ${Career.CreditLimit:N0} below zero you're bankrupt.";
+        }
+        var mode = new VBoxContainer();
+        mode.AddThemeConstantOverride("separation", 6);
+        mode.AddChild(Ui.Segments(new[] { "Career", "Sandbox" }, Sandbox ? 1 : 0, Mode, out _));
+        mode.AddChild(modeNote);
+        Mode(Sandbox ? 1 : 0);
+        Row("Mode", mode);
 
         Row("Shape", Ui.Segments(CompanyLogo.ShapeNames, c.Shape, i => { c.Shape = i; Redraw(); }, out _));
 
@@ -211,13 +226,14 @@ public partial class GameMenu : CanvasLayer
         Focus(first.First(b => b.ButtonPressed));
     }
 
-    // Shown once when the house is handed over.
-    public void ShowSummary(double days)
+    // Shown at each handover.
+    public void ShowSummary(Handover h)
     {
-        int costs = Construction.HousePhases.Sum(p => p.Cost);
+        var job = h.Job;
+        int costs = job.TotalCost;
         double planned = Construction.HousePhases.Sum(p => p.Days);
-        int taken = (int)System.Math.Ceiling(days - 0.01); // frame steps overshoot a whole day by a hair
-        Board("Handed over", 72, $"{Construction.JobName}, {Construction.Address}", null);
+        int taken = (int)System.Math.Ceiling(h.Days - 0.01); // frame steps overshoot a whole day by a hair
+        Board("Handed over", 72, $"{job.JobName} for {job.Client}, {job.Address}", null);
         var builder = new HBoxContainer();
         builder.AddThemeConstantOverride("separation", 14);
         builder.AddChild(new CompanyLogo { Company = Settings.Company, CustomMinimumSize = new Vector2(48, 48) });
@@ -226,14 +242,18 @@ public partial class GameMenu : CanvasLayer
         builder.AddChild(builderName);
         _body.AddChild(builder);
 
-        var grid = new GridContainer { Columns = 2 };
-        grid.AddThemeConstantOverride("v_separation", 8);
-        foreach (var (label, value) in new[]
+        var rows = new System.Collections.Generic.List<(string, string)>
         {
             ("Built in", $"{taken} days, planned {planned}"),
-            ("Contract", $"${Construction.ContractPrice:N0}"),
+            ("Contract", $"${job.Price:N0}"),
             ("Building costs", $"−${costs:N0}"),
-        })
+        };
+        if (h.Bonus > 0) rows.Add(("Premium bonus", $"+${h.Bonus:N0}"));
+        if (h.Penalty > 0) rows.Add(($"{h.DaysLate} {(h.DaysLate == 1 ? "day" : "days")} late", $"−${h.Penalty:N0}"));
+        rows.Add(("Reputation", h.Reputation >= 0 ? $"+{h.Reputation}" : $"{h.Reputation}"));
+        var grid = new GridContainer { Columns = 2 };
+        grid.AddThemeConstantOverride("v_separation", 8);
+        foreach (var (label, value) in rows)
         {
             var l = Ui.Text(label, Ui.Body, 17, Ui.Steel);
             l.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -243,11 +263,11 @@ public partial class GameMenu : CanvasLayer
             grid.AddChild(v);
         }
         var profit = new HBoxContainer();
-        var pl = Ui.Text("Profit", Ui.Body, 20, Ui.Graphite);
+        var pl = Ui.Text("Profit before wages", Ui.Body, 20, Ui.Graphite);
         pl.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         pl.SizeFlagsVertical = Control.SizeFlags.ShrinkEnd;
         profit.AddChild(pl);
-        profit.AddChild(Ui.Text($"${Construction.ContractPrice - costs:N0}", Ui.Display, 60, Ui.Graphite));
+        profit.AddChild(Ui.Text($"${job.Price - costs - h.Penalty + h.Bonus:N0}", Ui.Display, 60, Ui.Graphite));
         var stats = new VBoxContainer();
         stats.AddThemeConstantOverride("separation", 12);
         stats.AddChild(grid);
@@ -256,6 +276,13 @@ public partial class GameMenu : CanvasLayer
         _body.AddChild(stats);
 
         Items(("Back to the street", Resume), ("Quit to title", QuitToTitle));
+    }
+
+    // The end of a game: bankrupt, or the street is full.
+    public void ShowEnd(string heading, string info)
+    {
+        Board(heading, 72, info, "Esc and Quit to title start over.");
+        Items(("Look at the street", Resume), ("Quit to title", QuitToTitle), ("Quit game", Quit));
     }
 
     // Clears the board and opens it with a new heading.

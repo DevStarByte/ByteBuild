@@ -4,6 +4,7 @@ using Godot;
 public partial class StrategyCamera : Node3D
 {
     public float Distance = 45f;
+    public Vector3? Target; // glide here, e.g. to a plot picked on the site board
     float _yaw = -0.6f, _pitch = -0.7f;
     Camera3D _cam;
 
@@ -26,6 +27,7 @@ public partial class StrategyCamera : Node3D
             if (b.ButtonIndex == MouseButton.WheelUp) Distance = Mathf.Max(8, Distance * 0.9f);
             if (b.ButtonIndex == MouseButton.WheelDown) Distance = Mathf.Min(200, Distance * 1.1f);
         }
+
         Apply();
     }
 
@@ -33,8 +35,15 @@ public partial class StrategyCamera : Node3D
     {
         Apply();
         var input = new Vector2(
-            (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right) ? 1 : 0) - (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left) ? 1 : 0),
-            (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down) ? 1 : 0) - (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up) ? 1 : 0));
+            (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right) ? 1 : 0) -
+            (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left) ? 1 : 0),
+            (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down) ? 1 : 0) -
+            (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up) ? 1 : 0));
+        if (Target is { } t)
+        {
+            Position = Position.Lerp(t, 1 - Mathf.Exp(-4 * (float)delta));
+            if (Position.DistanceTo(t) < 0.1f || input != Vector2.Zero) Target = null; // moving by hand cancels the glide
+        }
         if (input == Vector2.Zero) return;
         var move = new Vector3(input.X, 0, input.Y).Rotated(Vector3.Up, _yaw) * Distance * (float)delta;
         Position += move;

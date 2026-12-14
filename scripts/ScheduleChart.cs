@@ -12,6 +12,7 @@ public partial class ScheduleChart : Control
 
     public override void _Draw()
     {
+        if (Site == null) return;
         var phases = Construction.HousePhases;
         double total = phases.Sum(p => p.Days);
         float left = NameW, width = Size.X - NameW - CostW - Gap;
@@ -32,7 +33,7 @@ public partial class ScheduleChart : Control
 
             DrawString(current ? Ui.BodyMedium : Ui.Body, new Vector2(0, y + 20), p.Name, HorizontalAlignment.Left, NameW - 6, 15,
                 done || current ? Ui.Graphite : Ui.Steel);
-            DrawString(Ui.Body, new Vector2(Size.X - CostW, y + 20), $"${p.Cost:N0}", HorizontalAlignment.Right, CostW, 15,
+            DrawString(Ui.Body, new Vector2(Size.X - CostW, y + 20), $"${Site.PhaseCost(i):N0}", HorizontalAlignment.Right, CostW, 15,
                 done ? Ui.Steel : Ui.Graphite);
 
             var bar = new Rect2(X(start), y + 8, X(start + p.Days) - X(start), Row - 16);

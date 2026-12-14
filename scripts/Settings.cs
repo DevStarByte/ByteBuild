@@ -25,6 +25,7 @@ public static class Settings
             Company.Color = Mathf.Clamp((int)f.GetValue("company", "color", 0), 0, Company.Colors - 1);
             Company.Mark = Mathf.Clamp((int)f.GetValue("company", "mark", 0), 0, Company.Marks - 1);
         }
+
         Apply();
     }
 

@@ -1,23 +1,38 @@
+using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
-// The site board for the current job. Draws a Construction; owns no game state, so it can later show the host's state on clients.
+// The site board: company, bank and reputation; a decision card when an event needs an answer;
+// a Jobs tab (current job, backlog, tenders to bid on) and a Crew tab (staff, overtime, job market).
+// Draws a Career; the only state it keeps is what the player has picked on a tender card before bidding.
 public partial class ConstructionMenu : PanelContainer
 {
-    public Construction Site;
+    public Career Career;
+    public System.Action<int> ShowPlot; // move the camera to a plot
 
-    Label _company, _money, _day, _status, _blocked;
+    Label _company, _money, _costs, _day, _rep, _jobName, _jobAddress, _status, _due, _blocked, _backlog, _offersHead, _noOffers, _crewHead, _rate;
     CompanyLogo _logo;
-    Control _offer;
+    Control _jobsTab, _crewTab, _jobBox, _decision;
+    VBoxContainer _offers, _staff, _market, _decisionBody;
     ScheduleChart _chart;
+    Button[] _overtime, _tabs;
+    string _offersShown, _crewShown;
+    Decision _decisionShown;
+    readonly Dictionary<int, (int share, Quality quality)> _picks = new();
+    readonly Dictionary<int, Label> _estimates = new();
 
     public override void _Ready()
     {
         Theme = Ui.Theme;
-        Position = new Vector2(20, 20);
-        CustomMinimumSize = new Vector2(460, 0);
+        // Full height on the left; the tabs scroll when there is more than fits.
+        AnchorBottom = 1;
+        OffsetLeft = 20;
+        OffsetTop = 20;
+        OffsetRight = 500;
+        OffsetBottom = -20;
         AddThemeStyleboxOverride("panel", Ui.Box(Ui.Chalk, 24, 20));
         var box = new VBoxContainer();
-        box.AddThemeConstantOverride("separation", 14);
+        box.AddThemeConstantOverride("separation", 12);
         AddChild(box);
 
         var builder = new HBoxContainer();
@@ -25,65 +40,303 @@ public partial class ConstructionMenu : PanelContainer
         builder.AddChild(_logo = new CompanyLogo { Company = Settings.Company, CustomMinimumSize = new Vector2(28, 28) });
         builder.AddChild(_company = Ui.Text("", Ui.BodyMedium, 15, Ui.Graphite));
         _company.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        _company.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        builder.AddChild(_rep = Ui.Text("", Ui.Body, 15, Ui.Steel));
+        _rep.SizeFlagsVertical = SizeFlags.ShrinkCenter;
         box.AddChild(builder);
 
         var head = new HBoxContainer();
-        var job = new VBoxContainer();
-        job.AddThemeConstantOverride("separation", -2);
-        job.AddChild(Ui.Text(Construction.JobName, Ui.Display, 32, Ui.Graphite));
-        job.AddChild(Ui.Text(Construction.Address, Ui.Body, 15, Ui.Steel));
-        job.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        var left = new VBoxContainer();
+        left.AddThemeConstantOverride("separation", -2);
+        left.AddChild(Ui.Text(Career.Street, Ui.Display, 32, Ui.Graphite));
+        left.AddChild(_day = Ui.Text("", Ui.Body, 15, Ui.Steel));
+        left.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         var bank = new VBoxContainer();
         bank.AddThemeConstantOverride("separation", -2);
         bank.AddChild(_money = Ui.Text("", Ui.Display, 32, Ui.Graphite));
-        bank.AddChild(_day = Ui.Text("", Ui.Body, 15, Ui.Steel));
-        _money.HorizontalAlignment = _day.HorizontalAlignment = HorizontalAlignment.Right;
-        head.AddChild(job);
+        bank.AddChild(_costs = Ui.Text("", Ui.Body, 15, Ui.Steel));
+        _money.HorizontalAlignment = _costs.HorizontalAlignment = HorizontalAlignment.Right;
+        head.AddChild(left);
         head.AddChild(bank);
         box.AddChild(head);
-        box.AddChild(new HSeparator());
 
-        var offer = new VBoxContainer();
-        offer.AddThemeConstantOverride("separation", 10);
-        int upfront = (int)(Construction.ContractPrice * Construction.Upfront);
-        offer.AddChild(Ui.Text($"Contract offer: ${Construction.ContractPrice:N0}", Ui.BodyMedium, 18, Ui.Graphite));
-        var terms = Ui.Text($"You get ${upfront:N0} when you sign and ${Construction.ContractPrice - upfront:N0} at handover. "
-            + "Each phase is paid when it starts.", Ui.Body, 15, Ui.Steel);
-        terms.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        offer.AddChild(terms);
-        var sign = new Button { Text = "Sign contract", SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
-        sign.Pressed += () => Site.Accept();
-        offer.AddChild(sign);
-        box.AddChild(_offer = offer);
+        // An event waiting for an answer: game time is stopped until one is picked.
+        var decision = new PanelContainer();
+        var dStyle = Ui.Box(new Color("FFF3EA"), 16, 12);
+        dStyle.BorderWidthLeft = 5;
+        dStyle.BorderColor = Ui.Orange;
+        decision.AddThemeStyleboxOverride("panel", dStyle);
+        decision.AddChild(_decisionBody = new VBoxContainer());
+        _decisionBody.AddThemeConstantOverride("separation", 8);
+        box.AddChild(_decision = decision);
 
-        box.AddChild(_chart = new ScheduleChart { Site = Site });
-        box.AddChild(_status = Ui.Text("", Ui.Body, 16, Ui.Graphite));
+        box.AddChild(Ui.Segments(new[] { "Jobs", "Crew" }, 0, i => { _jobsTab.Visible = i == 0; _crewTab.Visible = i == 1; }, out _tabs));
+        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var tabs = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        scroll.AddChild(tabs);
+        box.AddChild(scroll);
 
+        // ---- Jobs tab ----
+        var jobs = new VBoxContainer();
+        jobs.AddThemeConstantOverride("separation", 10);
+        var jobBox = new VBoxContainer();
+        jobBox.AddThemeConstantOverride("separation", 8);
+        var jobHead = new VBoxContainer();
+        jobHead.AddThemeConstantOverride("separation", -2);
+        jobHead.AddChild(_jobName = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
+        jobHead.AddChild(_jobAddress = Ui.Text("", Ui.Body, 15, Ui.Steel));
+        jobBox.AddChild(jobHead);
+        jobBox.AddChild(_chart = new ScheduleChart());
+        jobBox.AddChild(_status = Ui.Text("", Ui.Body, 16, Ui.Graphite));
+        jobBox.AddChild(_due = Ui.Text("", Ui.BodyMedium, 16, Ui.Graphite));
         _blocked = Ui.Text("", Ui.BodyMedium, 16, Ui.Graphite);
         _blocked.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _blocked.AddThemeStyleboxOverride("normal", Ui.Box(Ui.Orange, 12, 8));
-        box.AddChild(_blocked);
+        jobBox.AddChild(_blocked);
+        jobBox.AddChild(_backlog = Wrapped(15, Ui.Steel));
+        jobs.AddChild(_jobBox = jobBox);
 
-        var help = Ui.Text("WASD to move, right-drag to rotate, wheel to zoom.\nR shows or hides roofs. Esc pauses.", Ui.Body, 13, Ui.Steel);
-        box.AddChild(help);
+        jobs.AddChild(_offersHead = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
+        jobs.AddChild(_noOffers = Ui.Text("No tenders right now. Clients call every few days.", Ui.Body, 15, Ui.Steel));
+        jobs.AddChild(_offers = new VBoxContainer());
+        _offers.AddThemeConstantOverride("separation", 8);
+        var terms = Wrapped(13, Ui.Steel);
+        terms.Text = "Rivals bid too; the best bid wins when the tender closes. Your reputation counts like a discount. "
+                     + $"You get {Construction.UpfrontShare:P0} when you win, the rest at handover. Late costs {Career.LatePenalty:P0} of the price a day.";
+        jobs.AddChild(terms);
+        tabs.AddChild(_jobsTab = jobs);
+
+        // ---- Crew tab ----
+        var crew = new VBoxContainer { Visible = false };
+        crew.AddThemeConstantOverride("separation", 10);
+        var crewTop = new HBoxContainer();
+        crewTop.AddChild(_crewHead = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
+        _crewHead.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        crewTop.AddChild(Ui.Segments(new[] { "Normal hours", "Overtime" }, 0, i => Career.Overtime = i == 1, out _overtime));
+        crew.AddChild(crewTop);
+        crew.AddChild(_rate = Wrapped(14, Ui.Steel));
+        crew.AddChild(_staff = new VBoxContainer());
+        _staff.AddThemeConstantOverride("separation", 4);
+        crew.AddChild(new HSeparator());
+        crew.AddChild(Ui.Text("Job market", Ui.BodyMedium, 18, Ui.Graphite));
+        crew.AddChild(_market = new VBoxContainer());
+        _market.AddThemeConstantOverride("separation", 4);
+        var marketNote = Wrapped(13, Ui.Steel);
+        marketNote.Text = $"New people every three days. Up to {Career.MaxStaff} on the crew. Letting someone go costs three days' wages.";
+        crew.AddChild(marketNote);
+        tabs.AddChild(_crewTab = crew);
+
+        box.AddChild(new HSeparator());
+        box.AddChild(Wrapped(13, Ui.Steel));
+        ((Label)box.GetChild(box.GetChildCount() - 1)).Text = "WASD to move, right-drag to rotate, wheel to zoom. R shows or hides roofs. Esc pauses.";
     }
 
-    public void Refresh(double day, string waitingFor = null)
+    public void ShowTab(int i) // dev screenshots
+    {
+        _tabs[i].ButtonPressed = true;
+        _tabs[i].EmitSignal(BaseButton.SignalName.Pressed);
+    }
+
+    static Label Wrapped(int size, Color color)
+    {
+        var l = Ui.Text("", Ui.Body, size, color);
+        l.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        return l;
+    }
+
+    public void Refresh(string waitingFor = null)
     {
         _company.Text = Settings.Company.Name;
         _logo.QueueRedraw();
-        _money.Text = $"${Site.Money:N0}";
-        _day.Text = $"Day {(int)day + 1}";
-        _offer.Visible = !Site.Started;
+        _money.Text = $"${Career.Money:N0}";
+        _money.LabelSettings.FontColor = Career.Money < 0 ? Ui.Orange : Ui.Graphite;
+        _rep.Text = $"Reputation {Career.Reputation}";
+        _costs.Text = Career.Sandbox ? "Sandbox" : $"Wages ${Career.DailyWages:N0} a day";
+        _day.Text = $"Day {(int)Career.Day + 1} · you built {Career.Built}, rivals {Career.RivalBuilt}, {Career.FreePlots} plots free";
+        _overtime[Career.Overtime ? 1 : 0].ButtonPressed = true;
 
-        _status.Visible = Site.Started;
-        _status.Text = Site.Done
-            ? $"Handed over. The final ${Construction.ContractPrice - (int)(Construction.ContractPrice * Construction.Upfront):N0} has been paid."
-            : waitingFor != null ? $"{Site.Current.Name}: waiting for {waitingFor}"
-            : $"{Site.Current.Name}, day {System.Math.Min((int)Site.PhaseDays + 1, (int)Site.Current.Days)} of {Site.Current.Days}";
+        RefreshDecision();
+        RefreshJob(waitingFor);
+        RefreshOffers();
+        RefreshCrew();
+    }
 
-        _blocked.Visible = Site.Blocked != null;
-        if (Site.Blocked != null) _blocked.Text = $"Work stopped. {Site.Blocked} (${Site.Current.Cost:N0}).";
+    void RefreshDecision()
+    {
+        _decision.Visible = Career.Pending != null;
+        if (Career.Pending == _decisionShown) return;
+        _decisionShown = Career.Pending;
+        Clear(_decisionBody);
+        if (_decisionShown == null) return;
+        _decisionBody.AddChild(Ui.Text(_decisionShown.Title, Ui.Display, 26, Ui.Graphite));
+        var text = Wrapped(15, Ui.Graphite);
+        text.Text = _decisionShown.Text + " Time is stopped until you decide.";
+        _decisionBody.AddChild(text);
+        for (int i = 0; i < _decisionShown.Choices.Length; i++)
+        {
+            int index = i;
+            var b = new Button { Text = _decisionShown.Choices[i].Label, SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+            b.Pressed += () => Career.Decide(index);
+            _decisionBody.AddChild(b);
+        }
+    }
+
+    void RefreshJob(string waitingFor)
+    {
+        var job = Career.Job;
+        _jobBox.Visible = job != null;
+        if (job == null) return;
+        _jobName.Text = $"{job.JobName} for {job.Client}";
+        _jobAddress.Text = $"{job.Address} · {Construction.QualityNames[(int)job.Quality].ToLower()} materials · ${job.Price:N0}";
+        _chart.Site = job;
         _chart.QueueRedraw();
+        _status.Text = job.Done ? "Finished: waiting for the client's inspection"
+            : Career.Stalled ? $"{job.Current.Name}: work stopped"
+            : waitingFor != null ? $"{job.Current.Name}: waiting for {waitingFor}"
+            : $"{job.Current.Name}, {job.Progress:P0} · crew pace {Career.WorkRate:0.00}×";
+        double left = Career.JobDue - Career.Day;
+        _due.Text = left >= 0 ? $"Due on day {(int)Career.JobDue + 1}, {left:0.#} days left" : $"Late by {-left:0.#} days: −${job.Price * Career.LatePenalty:N0} a day";
+        _due.LabelSettings.FontColor = left < 2 ? Ui.Orange : Ui.Graphite;
+        _blocked.Visible = job.Blocked != null;
+        if (job.Blocked != null) _blocked.Text = $"Work stopped. {job.Blocked} (${job.CurrentCost:N0}).";
+        _backlog.Visible = Career.Backlog.Count > 0;
+        _backlog.Text = "Next: " + string.Join("; ", Career.Backlog.Select(c => $"{c.Job.Address} for {c.Job.Client}, due day {(int)c.Due + 1}"));
+    }
+
+    // Tender cards are rebuilt only when the tenders or bids change, so buttons keep hover and focus.
+    void RefreshOffers()
+    {
+        _offersHead.Text = Career.CanBid ? "Tenders" : "Tenders: no room for more work (current job, backlog and open bids are full)";
+        _noOffers.Visible = Career.Offers.Count == 0;
+        string key = string.Join(",", Career.Offers) + "|" + string.Join(",", Career.Bids) + Career.CanBid;
+        if (key == _offersShown)
+        {
+            foreach (var o in Career.Offers)
+                if (_estimates.TryGetValue(o.Plot, out var l)) l.Text = Estimate(o);
+            return;
+        }
+        _offersShown = key;
+        Clear(_offers);
+        _estimates.Clear();
+        foreach (var o in Career.Offers) _offers.AddChild(Card(o));
+    }
+
+    Control Card(Offer o)
+    {
+        var card = new PanelContainer();
+        card.AddThemeStyleboxOverride("panel", Ui.Box(new Color("F7F8F5"), 14, 10));
+        var col = new VBoxContainer();
+        col.AddThemeConstantOverride("separation", 6);
+        var top = new HBoxContainer();
+        var who = Ui.Text(o.Client, Ui.BodyMedium, 17, Ui.Graphite);
+        who.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        top.AddChild(who);
+        top.AddChild(Ui.Text($"budget ${o.Budget:N0}", Ui.Display, 22, Ui.Graphite));
+        col.AddChild(top);
+        col.AddChild(Ui.Text($"Family house, {Career.Address(o.Plot)}. Build in {o.Days} days.", Ui.Body, 15, Ui.Steel));
+
+        var bid = Career.BidFor(o.Plot);
+        var estimate = Wrapped(14, Ui.Steel);
+        _estimates[o.Plot] = estimate;
+        if (bid != null)
+        {
+            col.AddChild(Ui.Text($"Your bid: ${bid.Price:N0}, {Construction.QualityNames[(int)bid.Quality].ToLower()} materials", Ui.BodyMedium, 15, Ui.Graphite));
+            col.AddChild(estimate);
+            var withdraw = new Button { Text = "Withdraw bid", ThemeTypeVariation = "Segment", SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+            withdraw.Pressed += () => Career.WithdrawBid(bid);
+            col.AddChild(withdraw);
+        }
+        else if (Career.CanBid)
+        {
+            if (!_picks.ContainsKey(o.Plot)) _picks[o.Plot] = (1, Quality.Standard);
+            var pick = _picks[o.Plot];
+            col.AddChild(Labelled("Bid", Ui.Segments(Career.BidSteps.Select(s => $"{s:P0}").ToArray(), pick.share,
+                i => _picks[o.Plot] = (i, _picks[o.Plot].quality), out _)));
+            col.AddChild(Labelled("Materials", Ui.Segments(Construction.QualityNames, (int)pick.quality,
+                i => _picks[o.Plot] = (_picks[o.Plot].share, (Quality)i), out _)));
+            col.AddChild(estimate);
+            var buttons = new HBoxContainer();
+            buttons.AddThemeConstantOverride("separation", 8);
+            var place = new Button { Text = "Place bid" };
+            place.Pressed += () => Career.PlaceBid(o, Career.BidSteps[_picks[o.Plot].share], _picks[o.Plot].quality);
+            var look = new Button { Text = "Show plot", ThemeTypeVariation = "Segment" };
+            look.Pressed += () => ShowPlot(o.Plot);
+            buttons.AddChild(place);
+            buttons.AddChild(look);
+            col.AddChild(buttons);
+        }
+        else col.AddChild(estimate);
+        estimate.Text = Estimate(o);
+        card.AddChild(col);
+        return card;
+    }
+
+    static Control Labelled(string label, Control c)
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 10);
+        var l = Ui.Text(label, Ui.Body, 14, Ui.Steel);
+        l.CustomMinimumSize = new Vector2(72, 0);
+        l.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        row.AddChild(l);
+        row.AddChild(c);
+        return row;
+    }
+
+    // What the picked bid would earn, and how likely it is to beat the rival's bid.
+    string Estimate(Offer o)
+    {
+        var bid = Career.BidFor(o.Plot);
+        (int share, Quality quality) pick = _picks.GetValueOrDefault(o.Plot, (1, Quality.Standard));
+        int price = bid?.Price ?? (int)(o.Budget * Career.BidSteps[pick.share] / 1000) * 1000;
+        var quality = bid?.Quality ?? pick.quality;
+        int cost = new Construction { Quality = quality }.TotalCost;
+        return $"${price:N0} − ${cost:N0} materials = ${price - cost:N0} before wages. Win chance {Career.WinChance(price, o.Budget):P0}. Closes in {o.Closes - Career.Day:0.#} days.";
+    }
+
+    void RefreshCrew()
+    {
+        int present = Career.Staff.Count(e => e.Present(Career.Day));
+        _crewHead.Text = $"Crew: {Career.Staff.Count} people";
+        _rate.Text = $"Pace {Career.WorkRate:0.00}× the plan ({present} at work). Wages ${Career.DailyWages:N0} a day."
+                     + (Career.Overtime ? $" Overtime: {Career.OvertimeSpeed:0.#}× faster, {Career.OvertimePay:0.#}× pay, moods drop every day." : "");
+        string key = string.Join(",", Career.Staff.Select(e => $"{e.Name}{e.Wage}{(int)e.Mood / 5}{e.Present(Career.Day)}"))
+                     + "|" + string.Join(",", Career.Market.Select(e => e.Name + e.Wage)) + Career.Staff.Count;
+        if (key == _crewShown) return;
+        _crewShown = key;
+        Clear(_staff);
+        Clear(_market);
+        foreach (var e in Career.Staff)
+            _staff.AddChild(Row(e, e.Present(Career.Day) ? $"mood {e.Mood:0}" : $"hurt, back day {(int)e.AwayUntil + 1}",
+                e.Mood < 35, $"Let go (−${Career.Severance(e):N0})", () => Career.Fire(e), true));
+        foreach (var e in Career.Market)
+            _market.AddChild(Row(e, "looking for work", false, "Hire", () => Career.Hire(e), Career.Staff.Count < Career.MaxStaff));
+    }
+
+    static Control Row(Employee e, string state, bool warn, string action, System.Action act, bool enabled)
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 10);
+        var name = Ui.Text(e.Name, Ui.BodyMedium, 16, Ui.Graphite);
+        name.CustomMinimumSize = new Vector2(64, 0);
+        row.AddChild(name);
+        row.AddChild(Ui.Text(new string('●', e.Skill) + new string('○', 5 - e.Skill), Ui.Body, 14, Ui.Graphite));
+        var info = Ui.Text($"${e.Wage}/day · {state}", Ui.Body, 14, warn ? Ui.Orange : Ui.Steel);
+        info.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        row.AddChild(info);
+        var b = new Button { Text = action, ThemeTypeVariation = "Segment", Disabled = !enabled };
+        b.Pressed += act;
+        row.AddChild(b);
+        return row;
+    }
+
+    // Remove now, free after this frame: the button that triggered a rebuild may still be handling its press.
+    static void Clear(Node parent)
+    {
+        foreach (var c in parent.GetChildren())
+        {
+            parent.RemoveChild(c);
+            c.QueueFree();
+        }
     }
 }

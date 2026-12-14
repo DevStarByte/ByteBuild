@@ -7,7 +7,7 @@ using Godot;
 public partial class Crew : Node3D
 {
     const float RX = House.W / 2 + 0.35f, RZ = House.D / 2 + 0.45f; // walking ring just outside the walls
-    const float Plank1 = 1.33f, Plank2 = 2.83f;                      // scaffold plank tops
+    const float Plank1 = 1.33f, Plank2 = 2.83f; // scaffold plank tops
     static readonly Vector3 DoorOut = new(0.8f, 0, RZ), DoorIn = new(0.8f, 0.32f, 4.3f);
     static readonly Vector2[] Corners = { new(RX, RZ), new(-RX, RZ), new(-RX, -RZ), new(RX, -RZ) };
 
@@ -25,34 +25,47 @@ public partial class Crew : Node3D
         // Site container where the crew waits.
         var hut = House.Mat(new Color(0.2f, 0.35f, 0.55f), 0.5f, 0.3f);
         House.MakeBox(this, new Vector3(-10, 1.3f, -2), new Vector3(2.4f, 2.6f, 6), hut);
-        House.MakeBox(this, new Vector3(-8.79f, 1.6f, -3.2f), new Vector3(0.04f, 0.8f, 1.4f), House.Mat(new Color(0.15f, 0.2f, 0.25f), 0.05f));
-        House.MakeBox(this, new Vector3(-8.79f, 1.05f, -0.2f), new Vector3(0.04f, 2.0f, 0.9f), House.Mat(new Color(0.9f, 0.9f, 0.9f), 0.5f));
+        House.MakeBox(this, new Vector3(-8.79f, 1.6f, -3.2f), new Vector3(0.04f, 0.8f, 1.4f),
+            House.Mat(new Color(0.15f, 0.2f, 0.25f), 0.05f));
+        House.MakeBox(this, new Vector3(-8.79f, 1.05f, -0.2f), new Vector3(0.04f, 2.0f, 0.9f),
+            House.Mat(new Color(0.9f, 0.9f, 0.9f), 0.5f));
 
-        var hats = new[] { new Color(1f, 0.85f, 0.1f), new Color(0.95f, 0.95f, 0.95f), new Color(1f, 0.85f, 0.1f), new Color(0.2f, 0.45f, 0.85f) };
-        var skins = new[] { new Color(0.87f, 0.68f, 0.55f), new Color(0.55f, 0.38f, 0.27f), new Color(0.95f, 0.78f, 0.65f), new Color(0.72f, 0.52f, 0.38f) };
-        for (int i = 0; i < 4; i++)
+        var hats = new[]
         {
-            var w = Worker.Make(hats[i], skins[i]);
+            new Color(1f, 0.85f, 0.1f), new Color(0.95f, 0.95f, 0.95f), new Color(1f, 0.85f, 0.1f),
+            new Color(0.2f, 0.45f, 0.85f)
+        };
+        var skins = new[]
+        {
+            new Color(0.87f, 0.68f, 0.55f), new Color(0.55f, 0.38f, 0.27f), new Color(0.95f, 0.78f, 0.65f),
+            new Color(0.72f, 0.52f, 0.38f)
+        };
+        for (int i = 0; i < Career.MaxStaff; i++) // one figure per possible employee; Tick shows as many as are at work
+        {
+            var w = Worker.Make(hats[i % hats.Length], skins[(i * 3) % skins.Length]);
             w.Position = IdleSpot(i);
-            w.Speed = 1.3f + i * 0.08f;
+            w.Speed = 1.3f + (i % 4) * 0.08f;
             AddChild(w);
             _workers.Add(w);
         }
+
         Visible = false;
     }
 
-    static Vector3 IdleSpot(int i) => new(-8.2f, 0, -0.8f - i * 0.9f);
+    static Vector3 IdleSpot(int i) => new(-8.2f + (i / 4) * 0.8f, 0, -0.8f - (i % 4) * 0.9f);
 
     // phase: -1 not started, HousePhases.Length when finished. working: false while waiting for machines or materials.
-    public void Tick(float dt, int phase, float p, bool working)
+    public void Tick(float dt, int phase, float p, bool working, int count)
     {
         Visible = phase >= 0;
+        for (int i = 0; i < _workers.Count; i++) _workers[i].Visible = i < count;
         if (!Visible) return;
         if (phase != _phase)
         {
             _phase = phase;
             foreach (var w in _workers) w.Steps.Clear(); // current step finishes, then new jobs for the new phase
         }
+
         for (int i = 0; i < _workers.Count; i++)
         {
             var w = _workers[i];
@@ -69,6 +82,7 @@ public partial class Crew : Node3D
             Go(w, Direct(at, IdleSpot(i)), 3, Worker.Anim.Idle, IdleSpot(i) + Vector3.Right, null);
             return;
         }
+
         switch (phase)
         {
             case 0: // banksman: watches the excavator from the pit edge
@@ -80,8 +94,10 @@ public partial class Crew : Node3D
             case 1: // in the pit, on the rising slab
             {
                 float slab = Mathf.Clamp((p - 0.3f) / 0.7f, 0, 1);
-                var spot = new Vector3(_rng.RandfRange(-5.4f, 5.4f), -House.Dig + (House.Dig + 0.3f) * slab, _rng.RandfRange(-4.4f, 4.4f));
-                Go(w, Direct(at, spot), _rng.RandfRange(2.5f, 4.5f), Worker.Anim.Shovel, spot + new Vector3(0, 0, -1), null);
+                var spot = new Vector3(_rng.RandfRange(-5.4f, 5.4f), -House.Dig + (House.Dig + 0.3f) * slab,
+                    _rng.RandfRange(-4.4f, 4.4f));
+                Go(w, Direct(at, spot), _rng.RandfRange(2.5f, 4.5f), Worker.Anim.Shovel, spot + new Vector3(0, 0, -1),
+                    null);
                 break;
             }
             case 2: // masons: fetch bricks from a pallet, lay them on the wall
@@ -95,7 +111,8 @@ public partial class Crew : Node3D
                 var spot = RingPoint(lvl, walls);
                 var carry = walls ? Brick : p < 0.3f ? Timber : Tile;
                 Go(w, Route(at, pallet, 0), 1.0f, Worker.Anim.Shovel, pallet + Vector3.Right, null);
-                Go(w, Route(pallet, spot, lvl), walls ? 2.5f : 3f, walls ? Worker.Anim.Hammer : Worker.Anim.Reach, new Vector3(0, spot.Y, 0), carry);
+                Go(w, Route(pallet, spot, lvl), walls ? 2.5f : 3f, walls ? Worker.Anim.Hammer : Worker.Anim.Reach,
+                    new Vector3(0, spot.Y, 0), carry);
                 break;
             }
             case 4: // plasterers outside first, then fitters inside
@@ -108,8 +125,10 @@ public partial class Crew : Node3D
                 else
                 {
                     var spot = new Vector3(_rng.RandfRange(-4.6f, 0.6f), 0.32f, _rng.RandfRange(0.8f, 3.6f));
-                    Go(w, Route(at, spot, 0), _rng.RandfRange(3, 5), Worker.Anim.Hammer, spot + new Vector3(-1, 0, 0), null);
+                    Go(w, Route(at, spot, 0), _rng.RandfRange(3, 5), Worker.Anim.Hammer, spot + new Vector3(-1, 0, 0),
+                        null);
                 }
+
                 break;
             }
         }
@@ -142,7 +161,13 @@ public partial class Crew : Node3D
     {
         var path = new List<Vector3>();
         var cur = from;
-        if (Inside(from)) { path.Add(DoorIn); path.Add(DoorOut); cur = DoorOut; }
+        if (Inside(from))
+        {
+            path.Add(DoorIn);
+            path.Add(DoorOut);
+            cur = DoorOut;
+        }
+
         bool toInside = Inside(to);
         var ringEnd = toInside ? DoorOut : to;
 
@@ -165,6 +190,7 @@ public partial class Crew : Node3D
             if (RX - Mathf.Abs(c.X) < RZ - Mathf.Abs(c.Y)) c.X = Mathf.Sign(c.X == 0 ? 1 : c.X) * RX;
             else c.Y = Mathf.Sign(c.Y == 0 ? 1 : c.Y) * RZ;
         }
+
         return c;
     }
 
@@ -179,6 +205,7 @@ public partial class Crew : Node3D
             if (found < 0 && Mathf.Abs(q.DistanceTo(s) + q.DistanceTo(e) - len) < 0.01f) found = acc + q.DistanceTo(s);
             acc += len;
         }
+
         total = acc;
         return Mathf.Max(found, 0);
     }
@@ -192,7 +219,12 @@ public partial class Crew : Node3D
         var result = new List<Vector2>();
         float acc = 0;
         var cornerT = new float[4];
-        for (int i = 0; i < 4; i++) { cornerT[i] = acc; acc += Corners[i].DistanceTo(Corners[(i + 1) % 4]); }
+        for (int i = 0; i < 4; i++)
+        {
+            cornerT[i] = acc;
+            acc += Corners[i].DistanceTo(Corners[(i + 1) % 4]);
+        }
+
         float dist = forward ? fwd : total - fwd;
         // Walk corner by corner in the chosen direction.
         var order = new List<(float d, Vector2 c)>();
@@ -201,6 +233,7 @@ public partial class Crew : Node3D
             float d = forward ? Mathf.PosMod(cornerT[i] - ta, total) : Mathf.PosMod(ta - cornerT[i], total);
             if (d > 0.001f && d < dist - 0.001f) order.Add((d, Corners[i]));
         }
+
         order.Sort((x, y) => x.d.CompareTo(y.d));
         foreach (var o in order) result.Add(o.c);
         return result;

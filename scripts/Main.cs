@@ -2,25 +2,28 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
-// MVP: one street, one plot, one house built phase by phase in real time.
+// Linden Street: the career, every plot's house, rival builds, and the player's site rig
+// (machines, crew, pallets) that moves to whichever plot is being built.
 public partial class Main : Node3D
 {
     const double DefaultDaySeconds = 600; // 1 in-game day = 10 real minutes
     double _daySeconds = DefaultDaySeconds;
 
-    readonly Construction _site = new();
-    readonly List<House> _neighbours = new();
-    House _house;
+    Career _career;
+    readonly List<House> _houses = new();     // one per plot
+    readonly List<Label3D> _labels = new();   // plot signs floating above each free or rival plot
+    readonly List<Node3D> _forSale = new();
+    Node3D _rig;                               // everything that belongs to the player's current site
+    Construction _rigJob;
     Vehicle _excavator, _truck, _mixer, _flatbed;
     Node3D _bricks, _tiles;
     Crew _crew;
+    StrategyCamera _camera;
     double _bucketT;
-    bool _toTruck;
+    bool _toTruck, _ended;
     float _truckLoad;
     int _delivered = -1; // phase whose materials the flatbed has already brought
     string _waitingFor;
-    double _day, _time, _signedDay = -1;
-    bool _handedOver;
     CanvasLayer _hud;
     ConstructionMenu _menu;
     SpeedBar _speed;
@@ -29,47 +32,79 @@ public partial class Main : Node3D
 
     public override void _Ready()
     {
+        if (OS.GetCmdlineUserArgs().Contains("--balance"))
+        {
+            foreach (var (name, share, q, careful) in new[]
+                     {
+                         ("lowball, cheap, everything", 0.9, Quality.Cheap, false), ("budget, standard, careful", 1.0, Quality.Standard, true),
+                         ("lowball, standard, careful", 0.9, Quality.Standard, true), ("110%, premium, careful", 1.1, Quality.Premium, true),
+                     })
+                GD.Print($"{name,-28} " + Career.Balance(100, share, q, careful));
+            GetTree().Quit();
+            return;
+        }
+
         if (OS.GetCmdlineUserArgs().Contains("--selftest"))
         {
             Construction.SelfCheck();
             Crew.SelfCheck();
             Company.SelfCheck();
+            Career.SelfCheck();
             GD.Print("selftest OK");
             GetTree().Quit();
             return;
         }
+
         // Dev override for testing only, e.g. BYTEBUILD_DAY_SECONDS=5
         if (double.TryParse(System.Environment.GetEnvironmentVariable("BYTEBUILD_DAY_SECONDS"), out var s) && s > 0)
             _daySeconds = s;
 
+        var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
+        _career = new Career(shot != null ? 1 : (int)Time.GetTicksUsec()); // dev shots get the same street every time
+
         BuildWorld();
-        _house = new House { Seed = 99 };
-        AddChild(_house);
-        BuildVehicles();
+        BuildRig();
         AddChild(_hud = new CanvasLayer());
-        _hud.AddChild(_menu = new ConstructionMenu { Site = _site });
+        _hud.AddChild(_menu = new ConstructionMenu
+        {
+            Career = _career,
+            ShowPlot = Focus,
+        });
         _hud.AddChild(_speed = new SpeedBar());
-        _hud.AddChild(_notices = new Notices { Site = _site });
-        AddChild(new StrategyCamera { Position = new Vector3(0, 0, 4) });
+        _hud.AddChild(_notices = new Notices { Career = _career });
+        AddChild(_camera = new StrategyCamera { Position = new Vector3(0, 0, 4) });
 
         // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [waitSeconds] [noroof] [close]" renders that stage to a PNG and quits;
-        // BYTEBUILD_SHOT="<menu|company|pause|settings|summary> <file.png>" renders that board.
-        var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
+        // BYTEBUILD_SHOT="<menu|company|pause|settings|summary|street> <file.png> [waitSeconds]" renders that board or the street.
         if (shot == null) Settings.Load(); // dev shots keep default settings so they stay comparable
         if (shot == null || Boards.Contains(shot[0]))
         {
             _hud.Visible = false;
             AddChild(_gameMenu = new GameMenu
             {
-                Started = () => _hud.Visible = true,
-                Summary = () => $"Paused on day {(int)_day + 1} with ${_site.Money:N0} in the bank. "
-                    + (!_site.Started ? "No contract signed yet." : _site.Done ? "The house is handed over." : $"{_site.Current.Name} is {_site.Progress:P0} done."),
+                Started = () =>
+                {
+                    _hud.Visible = true;
+                    if (_gameMenu.Sandbox) _career.StartSandbox();
+                },
+                Summary = PauseSummary,
             });
         }
+
         if (shot != null) TakeShot(shot);
     }
 
-    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary" };
+    string PauseSummary()
+    {
+        var job = _career.Job;
+        return $"Day {(int)_career.Day + 1}, ${_career.Money:N0} in the bank, reputation {_career.Reputation}. "
+               + (job == null ? "No job on site." : $"{job.Address}: {job.Current.Name} is {job.Progress:P0} done.")
+               + $" You built {_career.Built} houses, rivals {_career.RivalBuilt}.";
+    }
+
+    void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, 4);
+
+    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street" };
 
     async void TakeShot(string[] a)
     {
@@ -79,23 +114,42 @@ public partial class Main : Node3D
             if (a[0] == "pause") _gameMenu.ShowPause();
             if (a[0] == "company") _gameMenu.ShowCompany();
             if (a[0] == "settings") _gameMenu.ShowSettings(_gameMenu.ShowPause);
-            if (a[0] == "summary") { _site.Accept(); _site.Advance(100); _gameMenu.ShowSummary(13.4); }
-            for (int i = 0; i < 90; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (a[0] == "summary")
+            {
+                var job = new Construction { Price = 190_000, Client = "The Novak family", Address = Career.Address(3) };
+                job.Accept();
+                job.Advance(100);
+                _gameMenu.ShowSummary(new Handover(job, 14.2, 1, 5_700, -5, 0));
+            }
+            if (a[0] == "street")
+            {
+                _gameMenu.QueueFree();
+                _gameMenu = null;
+                GetTree().Paused = false; // the title board paused the game
+                _hud.Visible = true;
+                _camera.Distance = 80;
+                _speed.Set(3);
+                if (a.Contains("sign")) foreach (var o in _career.Offers.ToList()) _career.PlaceBid(o, 0.9, Quality.Standard);
+                if (a.Contains("crew")) { _menu.ShowTab(1); _menu.Refresh(); }
+            }
+            float wait = a.Length > 2 && float.TryParse(a[2], System.Globalization.CultureInfo.InvariantCulture, out var ws) ? ws : 1.5f;
+            await ToSignal(GetTree().CreateTimer(wait, processAlways: true), SceneTreeTimer.SignalName.Timeout);
             GetViewport().GetTexture().GetImage().SavePng(a[1]);
             GetTree().Quit();
             return;
         }
-        _site.Accept();
-        _site.PhaseIndex = int.Parse(a[0]);
-        if (!_site.Done) _site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * _site.Current.Days;
-        _site.PhasePaid = true;
+
+        _career.ForceWin(new Offer(3, "The Novak family", 190_000, 14, 99));
+        var site = _career.Job;
+        site.PhaseIndex = int.Parse(a[0]);
+        if (!site.Done) site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * site.Current.Days;
+        site.PhasePaid = true;
         House.ShowRoofs = !a.Contains("noroof");
-        if (a.Contains("roofclose")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(20, 4, 0); cam.Distance = 16; }
-        else if (a.Contains("crewclose")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(7, 1, 3); cam.Distance = 9; }
-        else if (a.Contains("close")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(-2, 0, 9); cam.Distance = 14; }
-        foreach (var h in _neighbours) h.ShowStage(Construction.HousePhases.Length, 1);
-        float wait = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
-        await ToSignal(GetTree().CreateTimer(wait), SceneTreeTimer.SignalName.Timeout);
+        if (a.Contains("roofclose")) { _camera.Position = new Vector3(20, 4, 0); _camera.Distance = 16; }
+        else if (a.Contains("crewclose")) { _camera.Position = new Vector3(7, 1, 3); _camera.Distance = 9; }
+        else if (a.Contains("close")) { _camera.Position = new Vector3(-2, 0, 9); _camera.Distance = 14; }
+        float wait2 = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
+        await ToSignal(GetTree().CreateTimer(wait2), SceneTreeTimer.SignalName.Timeout);
         GetViewport().GetTexture().GetImage().SavePng(a[2]);
         GetTree().Quit();
     }
@@ -103,33 +157,83 @@ public partial class Main : Node3D
     public override void _Process(double delta)
     {
         if (_menu == null) return;
-        double days = delta * _speed.Speed / _daySeconds;
-        _day += days;
-        _time += delta;
-        _waitingFor = WaitingFor();
-        if (_waitingFor == null) _site.Advance(days); // work only once the machines and materials are on site
+        double speed = _career.Pending != null ? 0 : _speed.Speed; // a waiting decision stops the site
+        double dt = delta * speed; // machines, crew and the calendar all follow game speed
+        _waitingFor = _career.Job != null ? WaitingFor(_career.Job) : null;
+        _career.Tick(dt / _daySeconds, _waitingFor == null);
 
-        _house.ShowStage(_site.PhaseIndex, (float)_site.Progress);
-        UpdateVehicles(delta * _speed.Speed); // machines stop and hurry with game time
-        _crew.Tick((float)(delta * _speed.Speed), _site.Started ? _site.PhaseIndex : -1, (float)_site.Progress, _waitingFor == null);
-        _menu.Refresh(_day, _waitingFor);
+        var job = _career.Job;
+        if (job != _rigJob) MoveRig(job);
+        ShowStreet();
+        Vehicle.TimeScale = speed;
+        UpdateVehicles(dt, job);
+        _crew.Tick((float)dt, job != null ? job.PhaseIndex : -1, job != null ? (float)job.Progress : 0, _waitingFor == null && !_career.Stalled,
+            _career.Staff.Count(e => e.Present(_career.Day)));
+        _menu.Refresh(_waitingFor);
         _notices.Watch();
 
-        if (_site.Started && _signedDay < 0) _signedDay = _day;
-        if (_site.Done && !_handedOver && _gameMenu != null)
+        if (_gameMenu == null) return;
+        if (_career.LastHandover != null)
         {
-            _handedOver = true;
-            _gameMenu.ShowSummary(_day - _signedDay);
+            _gameMenu.ShowSummary(_career.LastHandover);
+            _career.LastHandover = null;
+        }
+        else if (!_ended && _career.Bankrupt)
+        {
+            _ended = true;
+            _gameMenu.ShowEnd("Bankrupt", $"Day {(int)_career.Day + 1}. The crew's wages took the account past the ${Career.CreditLimit:N0} the bank would lend. "
+                                          + $"You built {_career.Built} houses on {Career.Street}.");
+        }
+        else if (!_ended && _career.Finished)
+        {
+            _ended = true;
+            bool won = _career.Won;
+            _gameMenu.ShowEnd(won ? "Street won" : "Street lost",
+                $"{Career.Street} is finished on day {(int)_career.Day + 1}. You built {_career.Built} houses, rivals built {_career.RivalBuilt}. "
+                + (_career.Built > _career.RivalBuilt && !won ? $"But your reputation is below {Career.WinReputation}: too many late handovers. " : "")
+                + $"Bank: ${_career.Money:N0}, reputation {_career.Reputation}.");
         }
     }
 
     public override void _UnhandledInput(InputEvent e)
     {
-        if (e is InputEventKey { Pressed: true, Echo: false, Keycode: Key.R })
+        if (e is InputEventKey { Pressed: true, Echo: false, Keycode: Key.R }) House.ShowRoofs = !House.ShowRoofs;
+    }
+
+    // Each plot's house shows what stands there: a cleared lot, a rival's build in progress, or a finished house.
+    void ShowStreet()
+    {
+        var job = _career.Job;
+        for (int i = 0; i < _houses.Count; i++)
         {
-            House.ShowRoofs = !House.ShowRoofs;
-            foreach (var h in _neighbours) h.ShowStage(Construction.HousePhases.Length, 1);
+            var plot = _career.Plots[i];
+            var (phase, p) = plot.Complete ? (Construction.HousePhases.Length, 1f)
+                : plot.Owner == PlotOwner.Rival ? Construction.StageAt(_career.Day - plot.RivalStart, Career.RivalPace)
+                : plot.Owner == PlotOwner.Player && job != null && i == _career.JobPlot ? (job.PhaseIndex, (float)job.Progress)
+                : (0, 0f);
+            _houses[i].ShowStage(phase, p);
+
+            var offer = _career.Offers.FirstOrDefault(o => o.Plot == i);
+            _forSale[i].Visible = plot.Owner == PlotOwner.Empty;
+            bool waiting = plot.Owner == PlotOwner.Player && i != _career.JobPlot; // signed, in the backlog
+            _labels[i].Visible = !plot.Complete && (plot.Owner != PlotOwner.Player || waiting);
+            _labels[i].Text = waiting ? $"{Career.Address(i)}\nYour next job"
+                : plot.Owner == PlotOwner.Rival ? $"{plot.Rival}\nbuilding"
+                : _career.BidFor(i) is { } bid ? $"{Career.Address(i)}\nYour bid: ${bid.Price:N0}"
+                : offer != null ? $"{Career.Address(i)}\nTender: budget ${offer.Budget:N0}"
+                : $"{Career.Address(i)}\nFor sale";
+            _labels[i].Modulate = offer != null ? Ui.Orange : Colors.White;
         }
+    }
+
+    // A new job: the rig (machines, crew, pallets) moves to its plot and starts fresh.
+    void MoveRig(Construction job)
+    {
+        _rigJob = job;
+        if (job == null) return; // the rig stays where it was; vehicles drive off on their own
+        _rig.Position = new Vector3(_career.Plots[_career.JobPlot].X, 0, 0);
+        _delivered = -1;
+        _truckLoad = 0;
     }
 
     void BuildWorld()
@@ -148,26 +252,32 @@ public partial class Main : Node3D
         AddChild(new WorldEnvironment { Environment = env });
         AddChild(new DirectionalLight3D { ShadowEnabled = true, RotationDegrees = new Vector3(-50, -35, 0), LightEnergy = 1.2f });
 
-        // Ground with a hole where the building pit is dug (the house's soil block fills it until digging starts).
+        // Ground with a hole at every plot; each house's soil block fills its hole until digging starts.
         var grass = House.Mat(new Color(0.32f, 0.45f, 0.22f), 0.95f);
         var soil = House.Mat(new Color(0.36f, 0.27f, 0.18f), 1);
         float hw = House.PitW / 2, hd = House.PitD / 2, big = 1500; // big enough that the world edge is never visible
-        var rings = new[]
+        void Ground(float x0, float x1, float z0, float z1)
         {
-            (new Vector3(0, 0, -(big + hd) / 2), new Vector3(2 * big, 0, big - hd)),
-            (new Vector3(0, 0, (big + hd) / 2), new Vector3(2 * big, 0, big - hd)),
-            (new Vector3(-(big + hw) / 2, 0, 0), new Vector3(big - hw, 0, 2 * hd)),
-            (new Vector3((big + hw) / 2, 0, 0), new Vector3(big - hw, 0, 2 * hd)),
-        };
-        foreach (var (c, size) in rings)
-        {
+            var c = new Vector3((x0 + x1) / 2, 0, (z0 + z1) / 2);
+            var size = new Vector3(x1 - x0, 0, z1 - z0);
             House.MakeBox(this, c + new Vector3(0, -House.Dig / 2 - 0.03f, 0), size + new Vector3(0, House.Dig - 0.06f, 0), soil);
             House.MakeBox(this, c + new Vector3(0, -0.03f, 0), size + new Vector3(0, 0.06f, 0), grass);
         }
+        Ground(-big, big, hd, big);
+        Ground(-big, big, -big, -hd);
+        float left = -big;
+        foreach (var x in Career.PlotXs)
+        {
+            Ground(left, x - hw, -hd, hd);
+            left = x + hw;
+        }
+        Ground(left, big, -hd, hd);
         House.MakeBox(this, new Vector3(0, -House.Dig - 0.5f, 0), new Vector3(2 * big, 1, 2 * big), soil);
 
         House.MakeBox(this, new Vector3(0, 0.05f, 14), new Vector3(2 * big, 0.1f, 8), House.Mat(new Color(0.18f, 0.18f, 0.19f), 0.9f)); // road
         House.MakeBox(this, new Vector3(0, 0.1f, 9), new Vector3(2 * big, 0.2f, 2), House.Mat(new Color(0.6f, 0.6f, 0.58f), 0.85f));   // sidewalk
+        var stripe = House.Mat(new Color(0.85f, 0.85f, 0.8f), 0.6f);
+        for (float x = -120; x <= 120; x += 6) House.MakeBox(this, new Vector3(x, 0.11f, 14), new Vector3(3, 0.01f, 0.15f), stripe);
 
         var looks = new[]
         {
@@ -176,27 +286,45 @@ public partial class Main : Node3D
             (new Color(0.9f, 0.86f, 0.78f), new Color(0.45f, 0.2f, 0.15f)),
             (new Color(0.8f, 0.84f, 0.86f), new Color(0.3f, 0.28f, 0.26f)),
         };
-        var xs = new[] { -40f, -20f, 20f, 40f };
-        for (int i = 0; i < xs.Length; i++)
+        var post = House.Mat(new Color(0.5f, 0.5f, 0.5f), 0.5f, 0.6f);
+        var board = House.Mat(Ui.Orange, 0.6f);
+        for (int i = 0; i < Career.PlotXs.Length; i++)
         {
-            var h = new House { Position = new Vector3(xs[i], 0, 0), PlasterColor = looks[i].Item1, RoofColor = looks[i].Item2, Seed = i + 1 };
+            float x = Career.PlotXs[i];
+            var h = new House { Position = new Vector3(x, 0, 0), PlasterColor = looks[i % 4].Item1, RoofColor = looks[i % 4].Item2, Seed = i + 1 };
             AddChild(h);
-            _neighbours.Add(h);
+            _houses.Add(h);
+
+            var sign = new Node3D { Position = new Vector3(x + 4, 0, 7.4f) };
+            House.MakeBox(sign, new Vector3(0, 0.9f, 0), new Vector3(0.08f, 1.8f, 0.08f), post);
+            House.MakeBox(sign, new Vector3(0, 1.75f, 0.05f), new Vector3(1.4f, 0.8f, 0.05f), board);
+            AddChild(sign);
+            _forSale.Add(sign);
+
+            var label = new Label3D
+            {
+                Position = new Vector3(x, 7.5f, 2), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
+                FontSize = 96, PixelSize = 0.012f, OutlineSize = 18, OutlineModulate = new Color(0, 0, 0, 0.55f), NoDepthTest = true,
+            };
+            AddChild(label);
+            _labels.Add(label);
         }
 
         var rng = new RandomNumberGenerator { Seed = 7 };
         var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
         var leaves = House.Mat(new Color(0.2f, 0.38f, 0.15f), 0.9f);
-        for (int i = 0; i < 30; i++)
+        for (int i = 0; i < 50; i++)
         {
-            var p = new Vector3(rng.RandfRange(-90, 90), 0, rng.RandfRange(-60, -12));
+            var p = new Vector3(rng.RandfRange(-110, 110), 0, rng.RandfRange(-70, -16));
             House.MakeBox(this, p + new Vector3(0, 1.5f, 0), new Vector3(0.4f, 3, 0.4f), bark);
             AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 2, Height = 4 }, Position = p + new Vector3(0, 4.5f, 0), MaterialOverride = leaves });
         }
     }
 
-    void BuildVehicles()
+    void BuildRig()
     {
+        _rig = new Node3D();
+        AddChild(_rig);
         _excavator = Vehicle.Excavator();
         _excavator.Park = new Vector3(-2, 0, 7.6f);
         _excavator.ParkYaw = Mathf.Pi / 2; // arm toward the pit
@@ -210,22 +338,22 @@ public partial class Main : Node3D
         _flatbed.Park = new Vector3(12, 0, 12);
         _flatbed.OnArrive = () =>
         {
-            bool tiles = _site.PhaseIndex == 3;
+            bool tiles = _career.Job?.PhaseIndex == 3;
             _flatbed.Cargo.Visible = !tiles;
             _flatbed.CargoTiles.Visible = tiles;
         };
-        foreach (var v in new[] { _excavator, _truck, _mixer, _flatbed }) AddChild(v);
-        AddChild(_crew = new Crew());
-        _bricks = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, false);
-        _tiles = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, true);
+        foreach (var v in new[] { _excavator, _truck, _mixer, _flatbed }) _rig.AddChild(v);
+        _rig.AddChild(_crew = new Crew());
+        _bricks = Vehicle.Pallets(_rig, new Vector3(9.5f, 0, 3), 5, 1.6f, false);
+        _tiles = Vehicle.Pallets(_rig, new Vector3(9.5f, 0, 3), 5, 1.6f, true);
         _bricks.RotationDegrees = _tiles.RotationDegrees = new Vector3(0, 90, 0);
     }
 
     // Vehicles come and go with the phases; this is only the show, the money logic lives in Construction.
-    void UpdateVehicles(double delta)
+    void UpdateVehicles(double delta, Construction job)
     {
-        int phase = _site.Started ? _site.PhaseIndex : -1;
-        float p = (float)_site.Progress;
+        int phase = job != null ? job.PhaseIndex : -1;
+        float p = job != null ? (float)job.Progress : 0;
         _excavator.Wanted = phase == 0;
         _truck.Wanted = phase == 0 && _excavator.IsParked; // don't block the excavator's way in
         _mixer.Wanted = phase == 1;
@@ -236,6 +364,7 @@ public partial class Main : Node3D
             _delivered = deliver;
             _flatbed.Cargo.Visible = _flatbed.CargoTiles.Visible = false;
         }
+
         ShowPallets(_bricks, phase == 2 && _delivered == 2, 1 - p);
         ShowPallets(_tiles, phase == 3 && _delivered == 3, 1 - Mathf.Clamp((p - 0.3f) / 0.7f, 0, 1));
 
@@ -258,15 +387,16 @@ public partial class Main : Node3D
     static readonly float[][] DigKeys =
     {
         new[] { 0.0f, 0, 0.25f, 20, 0 },
-        new[] { 1.0f, 0, 0.05f, 55, -50 },  // reach out, bucket open
-        new[] { 2.1f, 0, -0.8f, -10, 35 },  // drag the bucket through the soil
-        new[] { 2.8f, 0, 0.35f, 5, 95 },    // curl it closed and lift
-        new[] { 3.9f, 1, 0.45f, 25, 95 },   // swing over the truck
-        new[] { 4.4f, 1, 0.45f, 35, -60 },  // open: dump
+        new[] { 1.0f, 0, 0.05f, 55, -50 }, // reach out, bucket open
+        new[] { 2.1f, 0, -0.8f, -10, 35 }, // drag the bucket through the soil
+        new[] { 2.8f, 0, 0.35f, 5, 95 },   // curl it closed and lift
+        new[] { 3.9f, 1, 0.45f, 25, 95 },  // swing over the truck
+        new[] { 4.4f, 1, 0.45f, 35, -60 }, // open: dump
         new[] { 5.0f, 1, 0.45f, 35, -60 },
-        new[] { 5.9f, 0, 0.3f, 20, 0 },     // swing back
+        new[] { 5.9f, 0, 0.3f, 20, 0 },    // swing back
         new[] { 6.4f, 0, 0.25f, 20, 0 },
     };
+
     const float DigCycle = 6.4f, DumpAt = 4.4f;
 
     void Dig(double delta)
@@ -279,6 +409,7 @@ public partial class Main : Node3D
             prev = 0;
             _toTruck = _truck.IsParked && _truckLoad < 1;
         }
+
         float t = (float)_bucketT;
         int k = 0;
         while (k < DigKeys.Length - 2 && t >= DigKeys[k + 1][0]) k++;
@@ -299,10 +430,10 @@ public partial class Main : Node3D
         if (_toTruck && prev < 5.6 && _bucketT >= 5.6 && _truckLoad >= 0.99f) _truck.Leave();
     }
 
-    string WaitingFor()
+    string WaitingFor(Construction job)
     {
-        if (!_site.Started || _site.Done) return null;
-        return _site.PhaseIndex switch
+        if (job.Done) return null;
+        return job.PhaseIndex switch
         {
             0 when !_excavator.IsParked => "the excavator",
             1 when !_mixer.IsParked => "the concrete mixer",

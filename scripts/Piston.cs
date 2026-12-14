@@ -6,11 +6,21 @@ public partial class Piston : Node3D
     Node3D _a, _b;
     MeshInstance3D _rod;
 
-    public static Piston Make(Node3D parent, Node3D a, Node3D b, float radius, float barrelLength, Material barrel, Material rod)
+    public static Piston Make(Node3D parent, Node3D a, Node3D b, float radius, float barrelLength, Material barrel,
+        Material rod)
     {
         var p = new Piston { _a = a, _b = b, TopLevel = true };
-        p.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = radius, BottomRadius = radius, Height = barrelLength }, Position = new Vector3(barrelLength / 2, 0, 0), RotationDegrees = new Vector3(0, 0, 90), MaterialOverride = barrel });
-        p._rod = new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = radius * 0.55f, BottomRadius = radius * 0.55f, Height = 1 }, RotationDegrees = new Vector3(0, 0, 90), MaterialOverride = rod };
+        p.AddChild(new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius, BottomRadius = radius, Height = barrelLength },
+            Position = new Vector3(barrelLength / 2, 0, 0), RotationDegrees = new Vector3(0, 0, 90),
+            MaterialOverride = barrel
+        });
+        p._rod = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = radius * 0.55f, BottomRadius = radius * 0.55f, Height = 1 },
+            RotationDegrees = new Vector3(0, 0, 90), MaterialOverride = rod
+        };
         p.AddChild(p._rod);
         parent.AddChild(p);
         return p;

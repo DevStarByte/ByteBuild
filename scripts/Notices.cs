@@ -1,14 +1,11 @@
 using Godot;
 
-// Short notes, top right, for what just happened on site. Watches a Construction and posts on each change.
+// Short notes, top right, for what just happened: posts whatever the Career reports.
 public partial class Notices : VBoxContainer
 {
-    public Construction Site;
+    public Career Career;
 
     const int MaxShown = 4;
-    int _phase;
-    bool _started, _paid, _done;
-    string _blocked;
 
     public override void _Ready()
     {
@@ -23,16 +20,8 @@ public partial class Notices : VBoxContainer
 
     public void Watch()
     {
-        int upfront = (int)(Construction.ContractPrice * Construction.Upfront);
-        if (Site.Started && !_started) { _started = true; Post("Contract signed", $"${upfront:N0} received"); }
-        for (; _phase < Site.PhaseIndex; _phase++) { Post($"{Construction.HousePhases[_phase].Name} finished"); _paid = false; }
-        if (Site.PhasePaid && !_paid) { _paid = true; Post($"{Site.Current.Name} started", $"${Site.Current.Cost:N0} paid"); }
-        if (Site.Done && !_done) { _done = true; Post("House handed over", $"${Construction.ContractPrice - upfront:N0} received"); }
-        if (Site.Blocked != _blocked)
-        {
-            _blocked = Site.Blocked;
-            if (_blocked != null) Post("Work stopped", _blocked, alert: true);
-        }
+        foreach (var (title, detail, alert) in Career.Events) Post(title, detail, alert);
+        Career.Events.Clear();
     }
 
     void Post(string title, string detail = null, bool alert = false)

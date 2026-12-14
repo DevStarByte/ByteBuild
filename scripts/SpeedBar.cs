@@ -27,6 +27,8 @@ public partial class SpeedBar : PanelContainer
         }
     }
 
+    public void Set(int i) => Select(i);
+
     void Select(int i)
     {
         if (i == 0 && _index != 0) _resume = _index;
@@ -45,6 +47,7 @@ public partial class SpeedBar : PanelContainer
             case Key.Key3: Select(3); break;
             default: return;
         }
+
         GetViewport().SetInputAsHandled();
     }
 }
