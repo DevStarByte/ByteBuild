@@ -17,6 +17,8 @@ public partial class Main : Node3D
     readonly List<SiteRig> _rigs = new();      // one per team, same order as Career.Sites
     StrategyCamera _camera;
     bool _ended;
+    int _savedDay = -1;
+    string SaveFile = "user://career.json";
     CanvasLayer _hud;
     ConstructionMenu _menu;
     SpeedBar _speed;
@@ -44,6 +46,7 @@ public partial class Main : Node3D
             Crew.SelfCheck();
             Company.SelfCheck();
             Career.SelfCheck();
+            SaveGame.SelfCheck();
             GD.Print("selftest OK");
             GetTree().Quit();
             return;
@@ -54,6 +57,7 @@ public partial class Main : Node3D
             _daySeconds = s;
 
         var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
+        if (shot != null) SaveFile = "user://career-dev.json"; // dev screenshots never touch the player's save
         _career = new Career(shot != null ? 1 : (int)Time.GetTicksUsec()); // dev shots get the same street every time
 
         BuildWorld();
@@ -81,10 +85,36 @@ public partial class Main : Node3D
                     if (_gameMenu.Sandbox) _career.StartSandbox();
                 },
                 Summary = PauseSummary,
+                Continue = FileAccess.FileExists(SaveFile) && shot == null ? LoadGame : null,
             });
         }
 
         if (shot != null) TakeShot(shot);
+    }
+
+    void LoadGame()
+    {
+        try
+        {
+            _career = Career.Load(SaveGame.FromJson(FileAccess.GetFileAsString(SaveFile)), (int)Time.GetTicksUsec());
+        }
+        catch (System.Exception e) // a broken or old save must not crash the game; start fresh instead
+        {
+            GD.PushWarning($"Could not load {SaveFile}: {e.Message}");
+        }
+        _savedDay = (int)_career.Day;
+        _menu.Career = _career;
+        _notices.Career = _career;
+        _hud.Visible = true;
+    }
+
+    // Once a game day, when no question is waiting (a waiting decision holds code and can't be saved).
+    void AutoSave()
+    {
+        if (_career.Pending != null || (int)_career.Day == _savedDay) return;
+        _savedDay = (int)_career.Day;
+        using var f = FileAccess.Open(SaveFile, FileAccess.ModeFlags.Write);
+        f?.StoreString(_career.Save().ToJson());
     }
 
     string PauseSummary()
@@ -123,6 +153,7 @@ public partial class Main : Node3D
                 _camera.Distance = a.Contains("city") ? 190 : 80;
                 if (a.Contains("city")) _camera.Position = new Vector3(0, 0, -70);
                 _speed.Set(3);
+                if (a.Contains("load")) LoadGame();
                 if (a.Contains("teams") && _career.AddTeam())
                     for (int k = 0; k < _career.Staff.Count; k++) _career.Assign(_career.Staff[k], k % 2);
                 if (a.Contains("sign")) foreach (var o in _career.Offers.ToList()) _career.PlaceBid(o, 0.9, Quality.Standard);
@@ -169,17 +200,20 @@ public partial class Main : Node3D
         _menu.Refresh(site => _rigs[site.Team].WaitingFor(site.Job));
         _notices.Watch();
 
+        if (!_ended) AutoSave();
         if (_gameMenu == null) return;
         if (_career.Handovers.TryDequeue(out var handover)) _gameMenu.ShowSummary(handover);
         else if (!_ended && _career.Bankrupt)
         {
             _ended = true;
+            DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(SaveFile)); // a finished game can't be continued
             _gameMenu.ShowEnd("Bankrupt", $"Day {(int)_career.Day + 1}. The crew's wages took the account past the ${_career.Bank.Credit:N0} the bank would lend. "
                                           + $"You built {_career.Built} houses in {Career.City}.");
         }
         else if (!_ended && _career.Finished)
         {
             _ended = true;
+            DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(SaveFile)); // a finished game can't be continued
             bool won = _career.Won;
             _gameMenu.ShowEnd(won ? $"Top builder of {Career.City}" : "Outbuilt",
                 $"{Career.City} is built up on day {(int)_career.Day + 1}. You built {_career.Built} houses; "

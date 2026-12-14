@@ -8,6 +8,7 @@ public partial class GameMenu : CanvasLayer
     public System.Action Started;        // fired once when "New game" is pressed
     public System.Func<string> Summary;  // where the game stands, shown on the pause board
     public bool Sandbox;                 // chosen on the new-company board
+    public System.Action Continue;       // set when a saved game exists; fired when "Continue" is pressed
 
     const float BoardWidth = 480;
     static readonly float[] RenderScales = { 0.5f, 0.75f, 1f }, UiScales = { 0.85f, 1f, 1.2f };
@@ -53,12 +54,13 @@ public partial class GameMenu : CanvasLayer
     {
         Board("ByteBuild", 108, $"Become the top builder of {Career.City}: build more houses than any rival, keep a good name, and don't go bankrupt.", "Esc pauses the game.");
         _onTitle = true;
-        Items(("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
+        if (Continue != null) Items(("Continue", ContinueGame), ("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
+        else Items(("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
     }
 
     public void ShowPause()
     {
-        Board("Paused", 72, Summary?.Invoke(), "Quit to title ends this game. There is no saving yet.");
+        Board("Paused", 72, Summary?.Invoke(), "The game saves itself every day. Quit to title and pick Continue to carry on.");
         Items(("Resume", Resume), ("Settings", () => ShowSettings(ShowPause)), ("Quit to title", QuitToTitle), ("Quit game", Quit));
     }
 
@@ -155,6 +157,13 @@ public partial class GameMenu : CanvasLayer
         name.TextSubmitted += _ => { if (!start.Disabled) StartGame(); };
         Validate(c.Name);
         Focus(name);
+    }
+
+    void ContinueGame()
+    {
+        _inGame = true;
+        Resume();
+        Continue();
     }
 
     void StartGame()

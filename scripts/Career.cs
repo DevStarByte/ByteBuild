@@ -478,6 +478,59 @@ public class Career
         return free.Min();
     }
 
+    // ---------- saving ----------
+
+    public SaveGame Save() => new()
+    {
+        Day = Day, NextOffer = _nextOffer, NextRivalGrab = _nextRivalGrab, DayDone = _dayDone,
+        Money = Bank.Money, Credit = Bank.Credit, Reputation = Reputation, Built = Built, Sandbox = Sandbox, Overtime = Overtime,
+        RivalHouses = new Dictionary<string, int>(RivalHouses), Open = (bool[])Open.Clone(),
+        Plots = Plots.ToList(), Offers = Offers.ToList(), Staff = Staff.ToList(), Market = Market.ToList(),
+        Bids = Bids.Select(b => new SaveGame.BidData(b.Offer.Plot, b.Price, b.Quality)).ToList(),
+        Sites = Sites.Select(s => new SaveGame.SiteData(s.Team, SaveGame.Pack(s.Job), s.Plot, s.Due, s.Signed, s.StallUntil, s.HandoverAt, s.Inspected)).ToList(),
+        Backlog = Backlog.Select(c => new SaveGame.ContractData(SaveGame.Pack(c.Job), c.Plot, c.Due)).ToList(),
+    };
+
+    // A career from a save. The random numbers start fresh, so what happens next differs from before the save.
+    public static Career Load(SaveGame g, int seed)
+    {
+        var c = new Career(seed);
+        c.Day = g.Day;
+        c._nextOffer = g.NextOffer;
+        c._nextRivalGrab = g.NextRivalGrab;
+        c._dayDone = g.DayDone;
+        c.Bank.Money = g.Money;
+        c.Bank.Credit = g.Credit;
+        c.Reputation = g.Reputation;
+        c.Built = g.Built;
+        c.Sandbox = g.Sandbox;
+        c.Overtime = g.Overtime;
+        foreach (var (k, v) in g.RivalHouses) c.RivalHouses[k] = v;
+        for (int i = 0; i < c.Open.Length && i < g.Open.Length; i++) c.Open[i] = g.Open[i];
+        for (int i = 0; i < c.Plots.Length && i < g.Plots.Count; i++) c.Plots[i] = g.Plots[i];
+        c.Offers.Clear();
+        c.Offers.AddRange(g.Offers);
+        c.Bids.Clear();
+        foreach (var b in g.Bids)
+            if (c.Offers.FirstOrDefault(o => o.Plot == b.Plot) is { } offer) c.Bids.Add(new Bid(offer, b.Price, b.Quality));
+        c.Staff.Clear();
+        c.Staff.AddRange(g.Staff);
+        c.Market.Clear();
+        c.Market.AddRange(g.Market);
+        c.Sites.Clear();
+        foreach (var s in g.Sites)
+            c.Sites.Add(new Site
+            {
+                Team = s.Team, Job = SaveGame.Unpack(s.Job, c.Bank), Plot = s.Plot, Due = s.Due, Signed = s.Signed,
+                StallUntil = s.StallUntil, HandoverAt = s.HandoverAt, Inspected = s.Inspected,
+                SeenPhase = s.Job?.PhaseIndex ?? 0, SeenPaid = s.Job?.PhasePaid ?? false, // don't announce old news again
+            });
+        c.Backlog.Clear();
+        c.Backlog.AddRange(g.Backlog.Select(x => new Contract(SaveGame.Unpack(x.Job, c.Bank), x.Plot, x.Due)));
+        c.Events.Clear();
+        return c;
+    }
+
     // ---------- checks ----------
 
     // Dev balance check: simple players for every tender. Run with "-- --balance".
