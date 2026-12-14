@@ -3,6 +3,7 @@ config_version=5
 [application]
 config/name="ByteBuild"
 run/main_scene="res://Main.tscn"
+config/icon="res://assets/icons/bytebuild.png"
 config/features=PackedStringArray("4.8", "C#", "Forward Plus")
 boot_splash/bg_color=Color(0.16470589, 0.18039216, 0.19215687, 1)
 boot_splash/image="res://splash.png"

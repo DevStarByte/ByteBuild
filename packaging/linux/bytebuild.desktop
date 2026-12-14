@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ByteBuild
+Comment=Run a construction company and build up a town
+Exec=bytebuild
+Terminal=false
+Categories=Game;Simulation;StrategyGame;
+Keywords=construction;building;city;management;tycoon;
+Icon=bytebuild
+StartupWMClass=ByteBuild
