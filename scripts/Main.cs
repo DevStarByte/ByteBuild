@@ -13,8 +13,7 @@ public partial class Main : Node3D
     House _house;
     Node3D _excavator, _excavatorUpper, _boom;
     double _day, _time;
-    Label _hud;
-    Button _accept;
+    ConstructionMenu _menu;
 
     public override void _Ready()
     {
@@ -33,16 +32,36 @@ public partial class Main : Node3D
         _house = new House { Seed = 99 };
         AddChild(_house);
         BuildExcavator(new Vector3(-2, 0, 7.6f));
-        BuildHud();
+        var layer = new CanvasLayer();
+        AddChild(layer);
+        layer.AddChild(_menu = new ConstructionMenu { Site = _site });
         AddChild(new StrategyCamera { Position = new Vector3(0, 0, 4) });
 
-        // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [noroof]" renders that stage to a PNG and quits.
-        var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT");
-        if (shot != null) TakeShot(shot.Split(' '));
+        // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [noroof]" renders that stage to a PNG and quits;
+        // BYTEBUILD_SHOT="menu <file.png>" renders the title screen.
+        var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
+        if (shot == null || shot[0] == "menu")
+        {
+            _menu.Visible = false;
+            AddChild(new GameMenu
+            {
+                Started = () => _menu.Visible = true,
+                Summary = () => $"Paused on day {(int)_day + 1} with ${_site.Money:N0} in the bank. "
+                    + (!_site.Started ? "No contract signed yet." : _site.Done ? "The house is handed over." : $"{_site.Current.Name} is {_site.Progress:P0} done."),
+            });
+        }
+        if (shot != null) TakeShot(shot);
     }
 
     async void TakeShot(string[] a)
     {
+        if (a[0] == "menu")
+        {
+            for (int i = 0; i < 90; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            GetViewport().GetTexture().GetImage().SavePng(a[1]);
+            GetTree().Quit();
+            return;
+        }
         _site.Accept();
         _site.PhaseIndex = int.Parse(a[0]);
         if (!_site.Done) _site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * _site.Current.Days;
@@ -56,7 +75,7 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
-        if (_hud == null) return;
+        if (_menu == null) return;
         double days = delta / _daySeconds;
         _day += days;
         _time += delta;
@@ -70,7 +89,7 @@ public partial class Main : Node3D
             _excavatorUpper.Rotation = new Vector3(0, Mathf.Sin((float)_time * 0.5f) * 0.6f, 0);
             _boom.Rotation = new Vector3(0, 0, -0.2f + Mathf.Sin((float)_time * 1.2f) * 0.25f);
         }
-        UpdateHud();
+        _menu.Refresh(_day);
     }
 
     public override void _UnhandledInput(InputEvent e)
@@ -172,31 +191,5 @@ public partial class Main : Node3D
         House.MakeBox(stick, new Vector3(0, -1.1f, 0), new Vector3(0.3f, 2.2f, 0.3f), yellow);
         House.MakeBox(stick, new Vector3(0.15f, -2.35f, 0), new Vector3(0.7f, 0.5f, 0.9f), steel);
         _excavator.Visible = false;
-    }
-
-    void BuildHud()
-    {
-        var layer = new CanvasLayer();
-        AddChild(layer);
-        var panel = new PanelContainer { Position = new Vector2(16, 16) };
-        var box = new VBoxContainer();
-        _hud = new Label();
-        _accept = new Button { Text = $"Accept contract: family house (${Construction.ContractPrice:N0})" };
-        _accept.Pressed += () => { _site.Accept(); _accept.Visible = false; };
-        box.AddChild(_hud);
-        box.AddChild(_accept);
-        panel.AddChild(box);
-        layer.AddChild(panel);
-        UpdateHud();
-    }
-
-    void UpdateHud()
-    {
-        string status = !_site.Started ? "Waiting for a contract"
-            : _site.Done ? "House finished! Contract paid."
-            : $"{_site.Current.Name}: {_site.Progress:P0}  (phase cost ${_site.Current.Cost:N0})";
-        _hud.Text = $"ByteBuild Construction\nDay {(int)_day + 1}\nMoney: ${_site.Money:N0}\n{status}"
-            + (_site.Blocked != null ? $"\n⚠ {_site.Blocked}" : "")
-            + "\n\nWASD: move   Right mouse: rotate   Wheel: zoom   R: roofs on/off";
     }
 }
