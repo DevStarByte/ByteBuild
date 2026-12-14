@@ -8,11 +8,14 @@ public enum PlotOwner { Empty, Old, Player, Rival }
 
 // A street of plots. Richer districts pay more but open only once the company has proved itself.
 // Types lists the building types clients there ask for (repeats make a type more common).
-public record District(string Name, float Z, float[] Xs, int[] Old, double Budget, int OpensAtBuilt, int OpensAtRep, int[] Types);
+// Every street has plots on both sides: the north row faces the road (+z), the row across it faces back (-z).
+public record District(string Name, float Z, float[] Xs, double Budget, int OpensAtBuilt, int OpensAtRep, int[] Types);
 
 public class Plot
 {
     public float X, Z;
+    public bool Across;             // on the far side of the street, facing it from the south
+    public const float AcrossOffset = 28; // the far-side row sits this much further south than the street's own row
     public int District, Number, Type; // Type: what stands or is being built here (BuildingType.All)
     public PlotOwner Owner;
     public bool Complete;           // a finished building stands here
@@ -65,9 +68,9 @@ public class Career
     public static readonly District[] Districts =
     {
         // Plots sit in two blocks either side of the middle avenue (x = 0); the outer avenues run at x = ±100.
-        new("Linden Street", 0, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, new[] { 1, 6 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1 }),
-        new("Oak Avenue", -70, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, new[] { 3 }, 1.3, 2, 55, new[] { 0, 0, 1, 2, 3 }),
-        new("Harbor Heights", -140, new float[] { -60, -40, -20, 20, 40, 60 }, new[] { 0, 5 }, 1.65, 5, 65, new[] { 0, 2, 3, 4, 4 }),
+        new("Linden Street", 0, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1 }),
+        new("Oak Avenue", -70, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, 1.3, 2, 55, new[] { 0, 0, 1, 2, 3 }),
+        new("Harbor Heights", -140, new float[] { -60, -40, -20, 20, 40, 60 }, 1.65, 5, 65, new[] { 0, 2, 3, 4, 4 }),
     };
     public static readonly double[] BidSteps = { 0.9, 1.0, 1.1, 1.2 }; // share of the client's budget
     public static readonly string[] Rivals = { "Ironclad Construction", "Hartley & Sons" };
@@ -120,11 +123,9 @@ public class Career
     public Career(int seed)
     {
         _rng = new System.Random(seed);
-        Plots = Districts.SelectMany((d, di) => d.Xs.Select((x, i) => new Plot
-        {
-            X = x, Z = d.Z, District = di, Number = i * 2 + 1,
-            Owner = d.Old.Contains(i) ? PlotOwner.Old : PlotOwner.Empty, Complete = d.Old.Contains(i),
-        })).ToArray();
+        // The town starts empty: every building in it is still to be built, by you or a rival.
+        Plots = Districts.SelectMany((d, di) => d.Xs.Select((x, i) => new Plot { X = x, Z = d.Z, District = di, Number = i * 2 + 1 })
+            .Concat(d.Xs.Select((x, i) => new Plot { X = x, Z = d.Z + Plot.AcrossOffset, District = di, Number = i * 2 + 2, Across = true }))).ToArray();
         Open[0] = true;
         foreach (var skill in new[] { 3, 2, 3, 2 }) Staff.Add(NewPerson(skill));
         RefreshMarket();
@@ -176,7 +177,7 @@ public class Career
                 GiveToRival(plot, Rivals[_rng.Next(Rivals.Length)], PickType(plot));
                 Post($"{Plots[plot].Rival} builds in {Districts[Plots[plot].District].Name}", $"{Address(plot)}. Open that district to compete there.");
             }
-            _nextRivalGrab = Day + 6 + _rng.NextDouble() * 4;
+            _nextRivalGrab = Day + 4 + _rng.NextDouble() * 3;
         }
         foreach (var p in Plots.Where(p => p.Owner == PlotOwner.Rival && !p.Complete))
             if (Construction.StageAt(Day - p.RivalStart, RivalPace, BuildingType.All[p.Type].Phases).phase >= Construction.HousePhases.Length)
@@ -256,7 +257,7 @@ public class Career
     public double Effective(int price) => price * (1.15 - Reputation / 100.0 * 0.3);
 
     // One rival bids between these shares of the budget on every tender.
-    public const double RivalLow = 0.88, RivalHigh = 1.2;
+    public const double RivalLow = 0.85, RivalHigh = 1.2;
     public double WinChance(int price, int budget) => System.Math.Clamp((RivalHigh - Effective(price) / budget) / (RivalHigh - RivalLow), 0, 1);
 
     void CloseTender(Offer o)
@@ -593,7 +594,7 @@ public class Career
     public static void SelfCheck()
     {
         var c = new Career(1);
-        Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 17 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, seventeen free plots, four workers, one open district at the start");
+        Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 44 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, an empty town of 44 plots, four workers, one open district at the start");
         Trace.Assert(c.Offers.All(o => c.Plots[o.Plot].District == 0), "tenders only come from open districts");
         Trace.Assert(c.DailyWages > 900 && c.DailyWages < 1_500 && System.Math.Abs(c.WorkRate(c.Sites[0]) - 0.975) < 0.01, "a fair starting crew");
         var o = c.Offers[0];
@@ -638,9 +639,9 @@ public class Career
         sandbox.StartSandbox();
         Run(sandbox, 30);
         Trace.Assert(!sandbox.Bankrupt && sandbox.Money == 1_000_000, "sandbox has no wages");
-        for (int i = 0; i < 1000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
-        Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 17, "the city finishes once every plot is built");
-        Trace.Assert(sandbox.RivalValue.Values.Sum() > 17 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
+        for (int i = 0; i < 3000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
+        Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 44, "the city finishes once every plot is built");
+        Trace.Assert(sandbox.RivalValue.Values.Sum() > 44 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
 
         var rising = new Career(6) { Built = 2, Reputation = 55 };
         rising.Tick(0.01, _ => true);

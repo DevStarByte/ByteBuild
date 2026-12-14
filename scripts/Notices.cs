@@ -26,7 +26,12 @@ public partial class Notices : VBoxContainer
 
     void Post(string title, string detail = null, bool alert = false)
     {
-        if (GetChildCount() >= MaxShown) GetChild(0).Free();
+        if (GetChildCount() >= MaxShown) // oldest card goes: detach now, free after this frame (its fade tween may be running)
+        {
+            var oldest = GetChild(0);
+            RemoveChild(oldest);
+            oldest.QueueFree();
+        }
 
         var card = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore, Modulate = new Color(1, 1, 1, 0) };
         var style = Ui.Box(Ui.Chalk, 14, 9);

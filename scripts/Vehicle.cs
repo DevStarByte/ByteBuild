@@ -27,7 +27,7 @@ public partial class Vehicle : Node3D
     public CpuParticles3D DirtFall, Dust;
 
     const float Far = 70;
-    static readonly List<Vehicle> All = new();
+    public static readonly List<Vehicle> All = new(); // town traffic brakes for these too
     readonly Queue<Vector3> _path = new();
     double _blockedFor;
 
@@ -44,10 +44,11 @@ public partial class Vehicle : Node3D
     // Brake while another vehicle is close ahead; after a few seconds give way anyway so two vehicles can never deadlock.
     bool PathBlocked(Vector3 dir, double delta)
     {
+        dir = (GetParent<Node3D>().GlobalBasis * dir).Normalized(); // vehicles of different teams share the roads: compare in world space
         foreach (var o in All)
         {
-            if (o == this || !o.Visible) continue;
-            var d = o.Position - Position;
+            if (o == this || !o.IsVisibleInTree()) continue;
+            var d = o.GlobalPosition - GlobalPosition;
             d.Y = 0;
             float ahead = d.Dot(dir), side = (d - dir * ahead).Length();
             if (ahead > 0 && ahead < 9 && side < 2.8f) // in our lane, close in front

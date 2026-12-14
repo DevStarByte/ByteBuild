@@ -14,6 +14,7 @@ public partial class Main : Node3D
     readonly List<Label3D> _labels = new();   // plot signs floating above each free or rival plot
     readonly List<Node3D> _forSale = new();
     readonly List<Label3D> _districtSigns = new();
+    readonly Dictionary<int, Crew> _rivalCrews = new(); // a small crew on every site a rival is building
     readonly List<SiteRig> _rigs = new();      // one per team, same order as Career.Sites
     StrategyCamera _camera;
     bool _ended;
@@ -170,9 +171,9 @@ public partial class Main : Node3D
                + $" You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}; the best rival {Career.Short(_career.BestRivalValue)}.";
     }
 
-    void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + 4);
+    void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + (_career.Plots[plot].Across ? -4 : 4));
 
-    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street", "auto", "end" };
+    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street", "auto", "end", "clicks" };
 
     async void TakeShot(string[] a)
     {
@@ -194,6 +195,29 @@ public partial class Main : Node3D
                 job.Accept();
                 job.Advance(100);
                 _gameMenu.ShowSummary(new Handover(job, 14.2, 1, 5_700, -5, 0));
+            }
+            if (a[0] == "clicks") // dev: click through New game, Start building and a summary's Back button like a player
+            {
+                async System.Threading.Tasks.Task Click(string text)
+                {
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    var b = _gameMenu.FindChildren("*", nameof(Button), true, false).OfType<Button>().First(x => x.Text == text && x.IsVisibleInTree());
+                    GD.Print($"click {text}");
+                    b.EmitSignal(BaseButton.SignalName.Pressed);
+                }
+                await Click("New game");
+                await Click("Start building");
+                for (int i = 0; i < 3; i++)
+                {
+                    var job = new Construction { Price = 190_000, Client = "The Novak family", Address = _career.Address(3) };
+                    _gameMenu.ShowSummary(new Handover(job, 14.2, 0, 0, 10, 0));
+                    await Click("Back to the street");
+                }
+                for (int i = 0; i < 30; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                GetViewport().GetTexture().GetImage().SavePng(a[1]);
+                GD.Print("clicks done");
+                GetTree().Quit();
+                return;
             }
             if (a[0] == "auto")
             {
@@ -252,7 +276,7 @@ public partial class Main : Node3D
         }
         _career.Tick(dt / _daySeconds, site => _rigs[site.Team].WaitingFor(site.Job) == null); // work waits for machines and deliveries
 
-        ShowStreet();
+        ShowStreet((float)dt);
         Vehicle.TimeScale = speed;
         foreach (var site in _career.Sites) _rigs[site.Team].Tick(dt, site, _career, _rigs[site.Team].WaitingFor(site.Job));
         _menu.Refresh(site => _rigs[site.Team].WaitingFor(site.Job));
@@ -286,8 +310,28 @@ public partial class Main : Node3D
         if (e is InputEventKey { Pressed: true, Echo: false, Keycode: Key.R }) House.ShowRoofs = !House.ShowRoofs;
     }
 
+    static readonly Dictionary<string, Color> RivalVests = new() { ["Ironclad Construction"] = new(0.2f, 0.4f, 0.75f), ["Hartley & Sons"] = new(0.3f, 0.6f, 0.3f) };
+
+    void RivalCrew(int i, Plot plot, int phase, float p, float dt)
+    {
+        bool building = plot.Owner == PlotOwner.Rival && !plot.Complete;
+        if (!building)
+        {
+            if (_rivalCrews.Remove(i, out var done)) done.QueueFree(); // handed over: the crew leaves
+            return;
+        }
+        if (!_rivalCrews.TryGetValue(i, out var crew))
+        {
+            crew = new Crew { Container = false, Figures = 3, Vest = RivalVests.GetValueOrDefault(plot.Rival, Ui.Orange), Position = new Vector3(plot.X, 0, plot.Z), Rotation = new Vector3(0, plot.Across ? Mathf.Pi : 0, 0) };
+            AddChild(crew);
+            crew.SetType(BuildingType.All[plot.Type]);
+            _rivalCrews[i] = crew;
+        }
+        crew.Tick(dt, phase, p, true, 3);
+    }
+
     // Each plot's house shows what stands there: a cleared lot, a rival's build in progress, or a finished house.
-    void ShowStreet()
+    void ShowStreet(float dt)
     {
         for (int i = 0; i < _houses.Count; i++)
         {
@@ -300,11 +344,12 @@ public partial class Main : Node3D
             if (_houses[i].Type != BuildingType.All[plot.Type]) // the plot's building type is known once it is tendered or taken
             {
                 var old = _houses[i];
-                _houses[i] = new House { Position = old.Position, PlasterColor = old.PlasterColor, RoofColor = old.RoofColor, Seed = old.Seed, Type = BuildingType.All[plot.Type] };
+                _houses[i] = new House { Position = old.Position, Rotation = old.Rotation, PlasterColor = old.PlasterColor, RoofColor = old.RoofColor, Seed = old.Seed, Type = BuildingType.All[plot.Type] };
                 AddChild(_houses[i]);
                 old.QueueFree();
             }
             _houses[i].ShowStage(phase, p);
+            RivalCrew(i, plot, phase, p, dt);
 
             var offer = _career.Offers.FirstOrDefault(o => o.Plot == i);
             _forSale[i].Visible = plot.Owner == PlotOwner.Empty;
@@ -363,17 +408,21 @@ public partial class Main : Node3D
         float[] avenues = { -100, 0, 100 };
         const float QuayZ = -160;
         float above = big;
-        foreach (var d in Career.Districts.OrderByDescending(d => d.Z)) // front to back
+        var rows = Career.Districts.SelectMany(d => new[] { (z: d.Z + Plot.AcrossOffset, d.Xs), (z: d.Z, d.Xs) }).OrderByDescending(r => r.z);
+        foreach (var (rz, xs) in rows) // front to back: grass, then a strip with a hole at every plot
         {
-            Ground(-big, big, d.Z + hd, above);
+            Ground(-big, big, rz + hd, above);
             float left = -big;
-            foreach (var x in d.Xs)
+            foreach (var x in xs)
             {
-                Ground(left, x - hw, d.Z - hd, d.Z + hd);
+                Ground(left, x - hw, rz - hd, rz + hd);
                 left = x + hw;
             }
-            Ground(left, big, d.Z - hd, d.Z + hd);
-            above = d.Z - hd;
+            Ground(left, big, rz - hd, rz + hd);
+            above = rz - hd;
+        }
+        foreach (var d in Career.Districts)
+        {
 
             House.MakeBox(this, new Vector3(0, 0.05f, d.Z + 14), new Vector3(2 * big, 0.1f, 8), asphalt);
             foreach (var sz in new[] { d.Z + 9, d.Z + 19 }) // pavements on both sides, broken where an avenue crosses
@@ -401,6 +450,7 @@ public partial class Main : Node3D
             _districtSigns.Add(name);
         }
         Ground(-big, big, QuayZ, above);
+
         House.MakeBox(this, new Vector3(0, -House.Dig - 0.5f, 0), new Vector3(2 * big, 1, 2 * big), soil);
         float avTop = Career.Districts.Max(d => d.Z) + 800; // the avenues run on out of town
         foreach (var ax in avenues)
@@ -413,6 +463,7 @@ public partial class Main : Node3D
         BuildStreetFronts();
         BuildHarbour(QuayZ);
         BuildPark();
+        AddChild(new TownLife { Avenues = avenues, QuayZ = QuayZ, Park = new Rect2(108, -150, 92, 180) });
 
         var looks = new[]
         {
@@ -427,11 +478,12 @@ public partial class Main : Node3D
         for (int i = 0; i < _career.Plots.Length; i++)
         {
             var plot = _career.Plots[i];
-            var h = new House { Position = new Vector3(plot.X, 0, plot.Z), PlasterColor = looks[i % looks.Length].Item1, RoofColor = looks[(i * 3) % looks.Length].Item2, Seed = i + 1 };
+            var h = new House { Position = new Vector3(plot.X, 0, plot.Z), RotationDegrees = new Vector3(0, plot.Across ? 180 : 0, 0), PlasterColor = looks[i % looks.Length].Item1, RoofColor = looks[(i * 3) % looks.Length].Item2, Seed = i + 1 };
             AddChild(h);
             _houses.Add(h);
 
-            var sign = new Node3D { Position = new Vector3(plot.X + 4, 0, plot.Z + 7.4f) };
+            float face = plot.Across ? -1 : 1; // which way the plot looks onto its street
+            var sign = new Node3D { Position = new Vector3(plot.X + 4 * face, 0, plot.Z + 7.4f * face), RotationDegrees = h.RotationDegrees };
             House.MakeBox(sign, new Vector3(0, 0.9f, 0), new Vector3(0.08f, 1.8f, 0.08f), post);
             House.MakeBox(sign, new Vector3(0, 1.75f, 0.05f), new Vector3(1.4f, 0.8f, 0.05f), board);
             AddChild(sign);
@@ -439,7 +491,7 @@ public partial class Main : Node3D
 
             var label = new Label3D
             {
-                Position = new Vector3(plot.X, 12f, plot.Z + 2), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
+                Position = new Vector3(plot.X, 12f, plot.Z + 2 * face), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
                 FontSize = 96, PixelSize = 0.012f, OutlineSize = 18, OutlineModulate = new Color(0, 0, 0, 0.55f), NoDepthTest = true,
             };
             AddChild(label);
@@ -453,7 +505,7 @@ public partial class Main : Node3D
         foreach (var d in Career.Districts.Where(d => d.Z > -140)) // back gardens; behind Harbor Heights lies the quay
             for (int i = 0; i < 40; i++)
             {
-                var p = new Vector3(rng.RandfRange(-96, 96), 0, d.Z + rng.RandfRange(-36, -14));
+                var p = new Vector3(rng.RandfRange(-96, 96), 0, d.Z + rng.RandfRange(-30, -12));
                 if (avenues.Any(ax => Mathf.Abs(p.X - ax) < 7)) continue; // not on an avenue
                 House.MakeBox(this, p + new Vector3(0, 1.5f, 0), new Vector3(0.4f, 3, 0.4f), bark);
                 AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 2, Height = 4 }, Position = p + new Vector3(0, 4.5f, 0), MaterialOverride = leaves });
@@ -461,33 +513,14 @@ public partial class Main : Node3D
     }
 
 
-    // Finished buildings on the far side of every street, facing it, with street trees between them; a town hall at the west end.
+    // Street trees between the plots on the far side of every street.
     void BuildStreetFronts()
     {
-        var rng = new RandomNumberGenerator { Seed = 11 };
         var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
         var leaves = House.Mat(new Color(0.24f, 0.42f, 0.18f), 0.9f);
-        Color[] plaster = { new(0.93f, 0.9f, 0.84f), new(0.86f, 0.8f, 0.7f), new(0.8f, 0.84f, 0.86f), new(0.9f, 0.82f, 0.76f), new(0.82f, 0.86f, 0.8f) };
-        Color[] roofs = { new(0.6f, 0.24f, 0.16f), new(0.25f, 0.25f, 0.28f), new(0.45f, 0.2f, 0.15f) };
-        int seed = 500;
         foreach (var d in Career.Districts)
-        {
             foreach (var x in d.Xs)
-            {
-                var type = BuildingType.All[d.Types[rng.RandiRange(0, d.Types.Length - 1)]];
-                if (type.Kind == Kind.Museum) type = BuildingType.All[(int)Kind.Office]; // one museum per street is plenty, and that one is a plot
-                AddChild(new House
-                {
-                    Decor = true, Type = type, Seed = seed++, Position = new Vector3(x, 0, d.Z + 20.5f + type.D / 2), RotationDegrees = new Vector3(0, 180, 0),
-                    PlasterColor = plaster[rng.RandiRange(0, plaster.Length - 1)], RoofColor = roofs[rng.RandiRange(0, roofs.Length - 1)],
-                });
-                if (Mathf.Abs(x + 10) > 6) Tree(new Vector3(x + 10, 0, d.Z + 21.2f), bark, leaves, 0.8f); // street trees between the fronts
-            }
-        }
-        var hall = BuildingType.All[(int)Kind.Museum];
-        var lindenZ = Career.Districts[0].Z;
-        AddChild(new House { Decor = true, Type = hall, Seed = 7, Position = new Vector3(-125, 0, lindenZ + 20.5f + hall.D / 2), RotationDegrees = new Vector3(0, 180, 0), PlasterColor = new Color(0.86f, 0.82f, 0.74f) });
-        AddChild(new Label3D { Text = "Town Hall", Font = Ui.Display, FontSize = 160, PixelSize = 0.012f, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, OutlineSize = 24, OutlineModulate = new Color(0, 0, 0, 0.5f), Position = new Vector3(-125, 11, lindenZ + 24) });
+                if (Mathf.Abs(x + 10) > 6) Tree(new Vector3(x + 10, 0, d.Z + 21.2f), bark, leaves, 0.8f);
     }
 
     void Tree(Vector3 at, Material bark, Material leaves, float scale = 1)

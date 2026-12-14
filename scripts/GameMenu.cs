@@ -305,7 +305,11 @@ public partial class GameMenu : CanvasLayer
         _info.Visible = info != null;
         _footer.Text = footer;
         _footer.Visible = footer != null;
-        foreach (var c in _body.GetChildren()) c.Free(); // Free, not QueueFree: new controls are added right away
+        foreach (var c in _body.GetChildren()) // detach now so new controls can be added right away; free later, the
+        {                                      // button that opened this board may still be sending its click
+            _body.RemoveChild(c);
+            c.QueueFree();
+        }
         _root.Visible = true;
         GetTree().Paused = true;
     }

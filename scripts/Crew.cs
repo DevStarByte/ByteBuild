@@ -37,16 +37,14 @@ public partial class Crew : Node3D
     static readonly Material Timber = House.Mat(new Color(0.55f, 0.37f, 0.22f), 0.8f);
     static readonly Material Bucket = House.Mat(new Color(0.85f, 0.85f, 0.82f), 0.5f);
 
+    // A rival's crew: a few figures in the rival's vest colour and no site container.
+    public int Figures = Career.MaxStaff;
+    public bool Container = true;
+    public Color? Vest;
+
     public override void _Ready()
     {
-        // Site container where the crew waits.
-        var hut = House.Mat(new Color(0.2f, 0.35f, 0.55f), 0.5f, 0.3f);
-        House.MakeBox(this, new Vector3(-10, 1.3f, -2), new Vector3(2.4f, 2.6f, 6), hut);
-        House.MakeBox(this, new Vector3(-8.79f, 1.6f, -3.2f), new Vector3(0.04f, 0.8f, 1.4f),
-            House.Mat(new Color(0.15f, 0.2f, 0.25f), 0.05f));
-        House.MakeBox(this, new Vector3(-8.79f, 1.05f, -0.2f), new Vector3(0.04f, 2.0f, 0.9f),
-            House.Mat(new Color(0.9f, 0.9f, 0.9f), 0.5f));
-
+        if (Container) BuildContainer();
         var hats = new[]
         {
             new Color(1f, 0.85f, 0.1f), new Color(0.95f, 0.95f, 0.95f), new Color(1f, 0.85f, 0.1f),
@@ -57,9 +55,9 @@ public partial class Crew : Node3D
             new Color(0.87f, 0.68f, 0.55f), new Color(0.55f, 0.38f, 0.27f), new Color(0.95f, 0.78f, 0.65f),
             new Color(0.72f, 0.52f, 0.38f)
         };
-        for (int i = 0; i < Career.MaxStaff; i++) // one figure per possible employee; Tick shows as many as are at work
+        for (int i = 0; i < Figures; i++) // one figure per possible employee; Tick shows as many as are at work
         {
-            var w = Worker.Make(hats[i % hats.Length], skins[(i * 3) % skins.Length]);
+            var w = Worker.Make(hats[i % hats.Length], skins[(i * 3) % skins.Length], Vest);
             w.Position = IdleSpot(i);
             w.Speed = 1.3f + (i % 4) * 0.08f;
             AddChild(w);
@@ -67,6 +65,17 @@ public partial class Crew : Node3D
         }
 
         Visible = false;
+    }
+
+    // Site container where the crew waits.
+    void BuildContainer()
+    {
+        var hut = House.Mat(new Color(0.2f, 0.35f, 0.55f), 0.5f, 0.3f);
+        House.MakeBox(this, new Vector3(-10, 1.3f, -2), new Vector3(2.4f, 2.6f, 6), hut);
+        House.MakeBox(this, new Vector3(-8.79f, 1.6f, -3.2f), new Vector3(0.04f, 0.8f, 1.4f),
+            House.Mat(new Color(0.15f, 0.2f, 0.25f), 0.05f));
+        House.MakeBox(this, new Vector3(-8.79f, 1.05f, -0.2f), new Vector3(0.04f, 2.0f, 0.9f),
+            House.Mat(new Color(0.9f, 0.9f, 0.9f), 0.5f));
     }
 
     static Vector3 IdleSpot(int i) => new(-8.2f + (i / 4) * 0.8f, 0, -0.8f - (i % 4) * 0.9f);

@@ -26,11 +26,12 @@ public partial class Worker : Node3D
     int _wp;
     float _work, _t;
 
-    public static Worker Make(Color hat, Color skin)
+    // A builder (hi-vis vest in `vest` colour, hard hat) or, with casual set, a passer-by in everyday clothes with hair.
+    public static Worker Make(Color hat, Color skin, Color? vest = null, bool casual = false, Color? legs = null)
     {
         var w = new Worker();
-        var vest = House.Mat(new Color(1f, 0.42f, 0.05f), 0.6f);
-        var pants = House.Mat(new Color(0.16f, 0.2f, 0.32f), 0.9f);
+        var top = House.Mat(vest ?? new Color(1f, 0.42f, 0.05f), 0.6f);
+        var pants = House.Mat(legs ?? new Color(0.16f, 0.2f, 0.32f), 0.9f);
         var boots = House.Mat(new Color(0.12f, 0.09f, 0.07f), 0.8f);
         var skinMat = House.Mat(skin, 0.7f);
         var stripe = House.Mat(new Color(0.85f, 0.87f, 0.85f), 0.2f, 0.5f);
@@ -50,9 +51,12 @@ public partial class Worker : Node3D
 
         w._torso = new Node3D { Position = new Vector3(0, 0.92f, 0) };
         w.AddChild(w._torso);
-        House.MakeBox(w._torso, new Vector3(0, 0.32f, 0), new Vector3(0.42f, 0.62f, 0.24f), vest);
-        House.MakeBox(w._torso, new Vector3(0, 0.2f, 0), new Vector3(0.43f, 0.05f, 0.25f), stripe);
-        House.MakeBox(w._torso, new Vector3(0, 0.42f, 0), new Vector3(0.43f, 0.05f, 0.25f), stripe);
+        House.MakeBox(w._torso, new Vector3(0, 0.32f, 0), new Vector3(0.42f, 0.62f, 0.24f), top);
+        if (!casual)
+        {
+            House.MakeBox(w._torso, new Vector3(0, 0.2f, 0), new Vector3(0.43f, 0.05f, 0.25f), stripe);
+            House.MakeBox(w._torso, new Vector3(0, 0.42f, 0), new Vector3(0.43f, 0.05f, 0.25f), stripe);
+        }
         House.MakeBox(w._torso, new Vector3(0, 0.66f, 0), new Vector3(0.1f, 0.08f, 0.1f), skinMat); // neck
         w._torso.AddChild(new MeshInstance3D
         {
@@ -62,16 +66,17 @@ public partial class Worker : Node3D
         var hatMat = House.Mat(hat, 0.35f);
         w._torso.AddChild(new MeshInstance3D
         {
-            Mesh = new SphereMesh { Radius = 0.14f, Height = 0.14f, IsHemisphere = true },
-            Position = new Vector3(0, 0.86f, 0), MaterialOverride = hatMat
+            Mesh = new SphereMesh { Radius = casual ? 0.125f : 0.14f, Height = casual ? 0.13f : 0.14f, IsHemisphere = true },
+            Position = new Vector3(0, casual ? 0.83f : 0.86f, 0), MaterialOverride = casual ? House.Mat(hat, 0.9f) : hatMat // hair or hard hat
         });
-        w._torso.AddChild(new MeshInstance3D
-        {
-            Mesh = new CylinderMesh { TopRadius = 0.17f, BottomRadius = 0.17f, Height = 0.02f },
-            Position = new Vector3(0, 0.86f, -0.02f), MaterialOverride = hatMat
-        });
-        w._armL = Limb(w._torso, new Vector3(-0.27f, 0.6f, 0), new Vector3(0.11f, 0.6f, 0.11f), vest, skinMat, 0.1f);
-        w._armR = Limb(w._torso, new Vector3(0.27f, 0.6f, 0), new Vector3(0.11f, 0.6f, 0.11f), vest, skinMat, 0.1f);
+        if (!casual)
+            w._torso.AddChild(new MeshInstance3D
+            {
+                Mesh = new CylinderMesh { TopRadius = 0.17f, BottomRadius = 0.17f, Height = 0.02f },
+                Position = new Vector3(0, 0.86f, -0.02f), MaterialOverride = hatMat
+            });
+        w._armL = Limb(w._torso, new Vector3(-0.27f, 0.6f, 0), new Vector3(0.11f, 0.6f, 0.11f), top, skinMat, 0.1f);
+        w._armR = Limb(w._torso, new Vector3(0.27f, 0.6f, 0), new Vector3(0.11f, 0.6f, 0.11f), top, skinMat, 0.1f);
 
         w._carry = new MeshInstance3D
         {

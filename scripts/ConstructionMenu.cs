@@ -114,6 +114,7 @@ public partial class ConstructionMenu : PanelContainer
 
         jobs.AddChild(_districts = Wrapped(14, Ui.Graphite));
         jobs.AddChild(_offersHead = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
+        _offersHead.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         jobs.AddChild(_noOffers = Ui.Text("No tenders right now. Clients call every few days.", Ui.Body, 15, Ui.Steel));
         jobs.AddChild(_offers = new VBoxContainer());
         _offers.AddThemeConstantOverride("separation", 8);
@@ -254,7 +255,7 @@ public partial class ConstructionMenu : PanelContainer
     // Tender cards are rebuilt only when the tenders or bids change, so buttons keep hover and focus.
     void RefreshOffers()
     {
-        _offersHead.Text = Career.CanBid ? "Tenders" : "Tenders: no room for more work (current job, backlog and open bids are full)";
+        _offersHead.Text = Career.CanBid ? "Tenders" : "Tenders: every team has work and the waiting list is full";
         _noOffers.Visible = Career.Offers.Count == 0;
         string key = string.Join(",", Career.Offers) + "|" + string.Join(",", Career.Bids) + Career.CanBid;
         if (key == _offersShown)
