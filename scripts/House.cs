@@ -162,25 +162,65 @@ public partial class House : Node3D
 
         float len = (D / 2 + Overhang) / Mathf.Cos(Pitch);
         var ridge = new Vector3(0, RidgeY, 0);
-        var rafters = new List<(Transform3D, Color)>();
-        var tiles = new List<(Transform3D, Color)>();
         var sides = new[] { 1, -1 };
+        var wood = Mat(Wood, 0.8f);
+
+        // Rafters stop at a ridge beam instead of crossing through each other.
+        MakeBox(_roof, ridge + new Vector3(0, -0.12f, 0), new Vector3(W + 0.6f, 0.24f, 0.1f), wood);
+        var rafters = new List<(Transform3D, Color)>();
         for (float x = -W / 2 - 0.2f; x <= W / 2 + 0.21f; x += 0.8f)
             foreach (var s in sides)
             {
                 var (dir, n, along) = Slope(s);
-                rafters.Add((new Transform3D(new Basis(Vector3.Right * 0.08f, n * 0.16f, along * len), ridge + dir * (len / 2) + new Vector3(x, 0, 0)), Vary(Wood, 0.05f)));
-            }
-        for (float d = len - 0.18f; d > 0.15f; d -= 0.32f)   // tile rows from eave to ridge
-            foreach (var s in sides)
-            {
-                var (dir, n, along) = Slope(s);
-                tiles.Add((new Transform3D(new Basis(Vector3.Right * (W + 1.2f), n * 0.035f, along * 0.38f), ridge + dir * d + n * 0.11f), Vary(RoofColor, 0.1f)));
+                rafters.Add((new Transform3D(new Basis(Vector3.Right * 0.08f, n * 0.16f, along * (len - 0.06f)), ridge + dir * ((len + 0.06f) / 2) - n * 0.03f + new Vector3(x, 0, 0)), Vary(Wood, 0.05f)));
             }
         _rafters = Multi(rafters, 0.8f, _roof);
-        _tiles = Multi(tiles, 0.7f, _roof);
+
+        // Individual tiles, laid row by row from the eaves up. Each tile is tipped a few degrees so its lower
+        // edge rests on the row below: overlapping like real tiles, and no two faces share a plane (no flicker).
+        const float tileW = 0.3f, tileL = 0.42f, rowStep = 0.33f;
+        float tilt = Mathf.Tan(Mathf.DegToRad(4));
+        var tiles = new List<(Transform3D, Color)>();
+        int row = 0;
+        for (float d = len - tileL / 2; d > 0.2f; d -= rowStep, row++)
+            foreach (var s in sides)
+            {
+                var (dir, n, _) = Slope(s);
+                var tn = (n - dir * tilt).Normalized();   // tile normal, tipped toward the eave
+                var tl = Vector3.Right.Cross(tn);          // tile length axis
+                float edge = W / 2 + 0.6f;
+                for (float x = -edge - (row % 2) * tileW / 2; x < edge - 0.001f; x += tileW)
+                {
+                    float x0 = Mathf.Max(x, -edge), x1 = Mathf.Min(x + tileW, edge); // cut the end tiles so rows end flush
+                    var c = ridge + dir * d + n * (0.12f + tileL / 2 * tilt) + new Vector3((x0 + x1) / 2, 0, 0);
+                    tiles.Add((new Transform3D(new Basis(Vector3.Right * (x1 - x0 - 0.012f), tn * 0.025f, tl * tileL), c), Vary(RoofColor, 0.12f)));
+                }
+            }
+        _tiles = Multi(tiles, 0.65f, _roof);
+
+        // Finished when the roof phase completes: ridge cap, barge boards, fascia, soffits, gutters, downpipes.
         _ridge = Pivot(_roof, Vector3.Zero);
-        MakeBox(_ridge, ridge + new Vector3(0, 0.2f, 0), new Vector3(W + 1.2f, 0.18f, 0.35f), Mat(RoofColor.Darkened(0.2f), 0.7f));
+        _ridge.AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(W + 1.25f, 0.36f, 0.36f) }, Position = ridge + new Vector3(0, 0.12f, 0), RotationDegrees = new Vector3(45, 0, 0), MaterialOverride = Mat(RoofColor.Darkened(0.15f), 0.6f) });
+        var trim = Mat(new Color(0.94f, 0.94f, 0.92f), 0.5f);
+        var metal = Mat(new Color(0.45f, 0.45f, 0.47f), 0.35f, 0.7f);
+        foreach (var s in sides)
+        {
+            var (dir, n, along) = Slope(s);
+            var eave = ridge + dir * len;
+            foreach (var gx in new[] { -W / 2 - 0.62f, W / 2 + 0.62f })   // barge boards along the gable edges
+                TBox(_ridge, new Transform3D(new Basis(Vector3.Right * 0.05f, n * 0.3f, along * (len + 0.05f)), ridge + dir * (len / 2) + n * 0.05f + new Vector3(gx, 0, 0)), trim);
+            foreach (var gx in new[] { -W / 2 - 0.3f, W / 2 + 0.3f })     // soffit closing the underside of the gable overhang
+                TBox(_roof, new Transform3D(new Basis(Vector3.Right * 0.62f, n * 0.03f, along * len), ridge + dir * (len / 2) - n * 0.1f + new Vector3(gx, 0, 0)), trim);
+            MakeBox(_ridge, eave + new Vector3(0, -0.05f, s * 0.03f), new Vector3(W + 1.29f, 0.28f, 0.04f), trim);                         // fascia
+            MakeBox(_ridge, new Vector3(0, eave.Y - 0.15f, s * (D / 2 + Overhang / 2)), new Vector3(W + 1.2f, 0.03f, Overhang), trim);       // soffit
+            _ridge.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.08f, BottomRadius = 0.07f, Height = W + 1.3f }, Position = eave + new Vector3(0, -0.12f, s * 0.13f), RotationDegrees = new Vector3(0, 0, 90), MaterialOverride = metal }); // gutter
+            foreach (var px in new[] { -W / 2 + 0.15f, W / 2 - 0.15f })   // downpipes down the wall corners
+            {
+                float top = eave.Y - 0.15f;
+                _ridge.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.045f, BottomRadius = 0.045f, Height = top }, Position = new Vector3(px, top / 2, s * (D / 2 + 0.08f)), MaterialOverride = metal });
+                MakeBox(_ridge, new Vector3(px, top, s * (D / 2 + 0.33f)), new Vector3(0.08f, 0.08f, Overhang), metal);
+            }
+        }
     }
 
     void BuildFinishing()
