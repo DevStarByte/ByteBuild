@@ -11,7 +11,13 @@ public partial class Main : Node3D
     readonly Construction _site = new();
     readonly List<House> _neighbours = new();
     House _house;
-    Node3D _excavator, _excavatorUpper, _boom;
+    Vehicle _excavator, _truck, _mixer, _flatbed;
+    Node3D _bricks, _tiles;
+    double _bucketT;
+    bool _toTruck;
+    float _truckLoad;
+    int _delivered = -1; // phase whose materials the flatbed has already brought
+    string _waitingFor;
     double _day, _time;
     Label _hud;
     Button _accept;
@@ -32,11 +38,11 @@ public partial class Main : Node3D
         BuildWorld();
         _house = new House { Seed = 99 };
         AddChild(_house);
-        BuildExcavator(new Vector3(-2, 0, 7.6f));
+        BuildVehicles();
         BuildHud();
         AddChild(new StrategyCamera { Position = new Vector3(0, 0, 4) });
 
-        // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [noroof]" renders that stage to a PNG and quits.
+        // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [waitSeconds] [noroof] [close]" renders that stage to a PNG and quits.
         var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT");
         if (shot != null) TakeShot(shot.Split(' '));
     }
@@ -47,9 +53,11 @@ public partial class Main : Node3D
         _site.PhaseIndex = int.Parse(a[0]);
         if (!_site.Done) _site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * _site.Current.Days;
         _site.PhasePaid = true;
-        House.ShowRoofs = a.Length < 4;
+        House.ShowRoofs = !a.Contains("noroof");
+        if (a.Contains("close")) { var cam = GetChildren().OfType<StrategyCamera>().First(); cam.Position = new Vector3(-2, 0, 9); cam.Distance = 14; }
         foreach (var h in _neighbours) h.ShowStage(Construction.HousePhases.Length, 1);
-        for (int i = 0; i < 90; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        float wait = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
+        await ToSignal(GetTree().CreateTimer(wait), SceneTreeTimer.SignalName.Timeout);
         GetViewport().GetTexture().GetImage().SavePng(a[2]);
         GetTree().Quit();
     }
@@ -60,16 +68,11 @@ public partial class Main : Node3D
         double days = delta / _daySeconds;
         _day += days;
         _time += delta;
-        _site.Advance(days);
+        _waitingFor = WaitingFor();
+        if (_waitingFor == null) _site.Advance(days); // work only once the machines and materials are on site
 
         _house.ShowStage(_site.PhaseIndex, (float)_site.Progress);
-        bool digging = _site.Started && _site.PhaseIndex == 0;
-        _excavator.Visible = _site.Started && _site.PhaseIndex <= 1;
-        if (digging)
-        {
-            _excavatorUpper.Rotation = new Vector3(0, Mathf.Sin((float)_time * 0.5f) * 0.6f, 0);
-            _boom.Rotation = new Vector3(0, 0, -0.2f + Mathf.Sin((float)_time * 1.2f) * 0.25f);
-        }
+        UpdateVehicles(delta);
         UpdateHud();
     }
 
@@ -145,33 +148,129 @@ public partial class Main : Node3D
         }
     }
 
-    void BuildExcavator(Vector3 at)
+    void BuildVehicles()
     {
-        var yellow = House.Mat(new Color(0.95f, 0.68f, 0.08f), 0.45f);
-        var dark = House.Mat(new Color(0.08f, 0.08f, 0.08f), 0.8f);
-        var steel = House.Mat(new Color(0.35f, 0.35f, 0.36f), 0.4f, 0.8f);
-        var glass = House.Mat(new Color(0.15f, 0.2f, 0.25f), 0.05f);
+        _excavator = Vehicle.Excavator();
+        _excavator.Park = new Vector3(-2, 0, 7.6f);
+        _excavator.ParkYaw = Mathf.Pi / 2; // arm toward the pit
+        _excavator.Speed = 6;
+        _truck = Vehicle.DumpTruck();
+        _truck.Park = new Vector3(-3, 0, 12); // bed right behind the excavator
+        _truck.OnArrive = () => _truckLoad = 0;
+        _mixer = Vehicle.MixerTruck();
+        _mixer.Park = new Vector3(3, 0, 8.8f);
+        _flatbed = Vehicle.Flatbed();
+        _flatbed.Park = new Vector3(12, 0, 12);
+        _flatbed.OnArrive = () =>
+        {
+            bool tiles = _site.PhaseIndex == 3;
+            _flatbed.Cargo.Visible = !tiles;
+            _flatbed.CargoTiles.Visible = tiles;
+        };
+        foreach (var v in new[] { _excavator, _truck, _mixer, _flatbed }) AddChild(v);
+        _bricks = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, false);
+        _tiles = Vehicle.Pallets(this, new Vector3(9.5f, 0, 3), 5, 1.6f, true);
+        _bricks.RotationDegrees = _tiles.RotationDegrees = new Vector3(0, 90, 0);
+    }
 
-        _excavator = new Node3D { Position = at, RotationDegrees = new Vector3(0, 90, 0) }; // arm points toward the pit (-z)
-        AddChild(_excavator);
-        House.MakeBox(_excavator, new Vector3(0, 0.35f, 0.9f), new Vector3(3.2f, 0.7f, 0.6f), dark);
-        House.MakeBox(_excavator, new Vector3(0, 0.35f, -0.9f), new Vector3(3.2f, 0.7f, 0.6f), dark);
-        House.MakeBox(_excavator, new Vector3(0, 0.8f, 0), new Vector3(2.2f, 0.3f, 1.4f), steel);
+    // Vehicles come and go with the phases; this is only the show, the money logic lives in Construction.
+    void UpdateVehicles(double delta)
+    {
+        int phase = _site.Started ? _site.PhaseIndex : -1;
+        float p = (float)_site.Progress;
+        _excavator.Wanted = phase == 0;
+        _truck.Wanted = phase == 0 && _excavator.IsParked; // don't block the excavator's way in
+        _mixer.Wanted = phase == 1;
+        int deliver = phase is 2 or 3 ? phase : -1;
+        _flatbed.Wanted = deliver >= 0 && _delivered != deliver;
+        if (_flatbed.Wanted && _flatbed.IsParked && _flatbed.ParkedFor > 3)
+        {
+            _delivered = deliver;
+            _flatbed.Cargo.Visible = _flatbed.CargoTiles.Visible = false;
+        }
+        ShowPallets(_bricks, phase == 2 && _delivered == 2, 1 - p);
+        ShowPallets(_tiles, phase == 3 && _delivered == 3, 1 - Mathf.Clamp((p - 0.3f) / 0.7f, 0, 1));
 
-        _excavatorUpper = new Node3D { Position = new Vector3(0, 0.95f, 0) };
-        _excavator.AddChild(_excavatorUpper);
-        House.MakeBox(_excavatorUpper, new Vector3(-0.4f, 0.5f, 0), new Vector3(2.4f, 1f, 2.2f), yellow);
-        House.MakeBox(_excavatorUpper, new Vector3(0.35f, 1.6f, 0.55f), new Vector3(0.95f, 1.2f, 0.9f), yellow);
-        House.MakeBox(_excavatorUpper, new Vector3(0.84f, 1.65f, 0.55f), new Vector3(0.04f, 0.9f, 0.75f), glass);
+        _truck.Load.Visible = _truckLoad > 0;
+        _truck.Load.Scale = new Vector3(1, Mathf.Max(_truckLoad, 0.001f), 1);
+        if (_excavator.IsParked) Dig(delta);
+        else
+        {
+            _bucketT = 0;
+            _toTruck = false;
+            _excavator.Upper.Rotation = Vector3.Zero;
+            _excavator.Boom.Rotation = new Vector3(0, 0, 0.3f);
+            _excavator.Stick.RotationDegrees = new Vector3(0, 0, 20);
+            _excavator.Bucket.RotationDegrees = new Vector3(0, 0, 60); // tucked in for driving
+            _excavator.BucketDirt.Visible = _excavator.Dust.Emitting = _excavator.DirtFall.Emitting = false;
+        }
+    }
 
-        _boom = new Node3D { Position = new Vector3(0.8f, 0.9f, -0.35f) };
-        _excavatorUpper.AddChild(_boom);
-        House.MakeBox(_boom, new Vector3(1.7f, 0.6f, 0), new Vector3(3.6f, 0.4f, 0.35f), yellow);
-        var stick = new Node3D { Position = new Vector3(3.4f, 0.7f, 0), RotationDegrees = new Vector3(0, 0, 20) };
-        _boom.AddChild(stick);
-        House.MakeBox(stick, new Vector3(0, -1.1f, 0), new Vector3(0.3f, 2.2f, 0.3f), yellow);
-        House.MakeBox(stick, new Vector3(0.15f, -2.35f, 0), new Vector3(0.7f, 0.5f, 0.9f), steel);
-        _excavator.Visible = false;
+    // Excavator dig cycle, one row per pose: time (s), swing (0 = pit, 1 = truck), boom (rad), stick (deg), bucket (deg; + = curled).
+    static readonly float[][] DigKeys =
+    {
+        new[] { 0.0f, 0, 0.25f, 20, 0 },
+        new[] { 1.0f, 0, 0.05f, 55, -50 },  // reach out, bucket open
+        new[] { 2.1f, 0, -0.8f, -10, 35 },  // drag the bucket through the soil
+        new[] { 2.8f, 0, 0.35f, 5, 95 },    // curl it closed and lift
+        new[] { 3.9f, 1, 0.45f, 25, 95 },   // swing over the truck
+        new[] { 4.4f, 1, 0.45f, 35, -60 },  // open: dump
+        new[] { 5.0f, 1, 0.45f, 35, -60 },
+        new[] { 5.9f, 0, 0.3f, 20, 0 },     // swing back
+        new[] { 6.4f, 0, 0.25f, 20, 0 },
+    };
+    const float DigCycle = 6.4f, DumpAt = 4.4f;
+
+    void Dig(double delta)
+    {
+        double prev = _bucketT;
+        _bucketT += delta;
+        if (_bucketT >= DigCycle)
+        {
+            _bucketT -= DigCycle;
+            prev = 0;
+            _toTruck = _truck.IsParked && _truckLoad < 1;
+        }
+        float t = (float)_bucketT;
+        int k = 0;
+        while (k < DigKeys.Length - 2 && t >= DigKeys[k + 1][0]) k++;
+        var a = DigKeys[k];
+        var b = DigKeys[k + 1];
+        float s = Smooth(Mathf.Clamp((t - a[0]) / (b[0] - a[0]), 0, 1));
+        float P(int i) => Mathf.Lerp(a[i], b[i], s);
+
+        var ex = _excavator;
+        ex.Upper.Rotation = new Vector3(0, P(1) * (_toTruck ? Mathf.Pi : 0.5f), 0); // no truck: dump beside the pit
+        ex.Boom.Rotation = new Vector3(0, 0, P(2));
+        ex.Stick.RotationDegrees = new Vector3(0, 0, P(3));
+        ex.Bucket.RotationDegrees = new Vector3(0, 0, P(4));
+        ex.BucketDirt.Visible = t > 2.1f && t < DumpAt + 0.15f;
+        ex.Dust.Emitting = t > 1.3f && t < 2.6f;
+        ex.DirtFall.Emitting = t > DumpAt - 0.15f && t < DumpAt + 0.5f;
+        if (_toTruck && prev < DumpAt + 0.2 && _bucketT >= DumpAt + 0.2) _truckLoad = Mathf.Min(1, _truckLoad + 1 / 3f);
+        if (_toTruck && prev < 5.6 && _bucketT >= 5.6 && _truckLoad >= 0.99f) _truck.Leave();
+    }
+
+    string WaitingFor()
+    {
+        if (!_site.Started || _site.Done) return null;
+        return _site.PhaseIndex switch
+        {
+            0 when !_excavator.IsParked => "the excavator",
+            1 when !_mixer.IsParked => "the concrete mixer",
+            2 when _delivered != 2 => "the brick delivery",
+            3 when _delivered != 3 => "the roof tile delivery",
+            _ => null,
+        };
+    }
+
+    static float Smooth(float x) => x * x * (3 - 2 * x);
+
+    static void ShowPallets(Node3D row, bool show, float left)
+    {
+        row.Visible = show;
+        int n = row.GetChildCount();
+        for (int i = 0; i < n; i++) row.GetChild<Node3D>(i).Visible = i < Mathf.CeilToInt(left * n);
     }
 
     void BuildHud()
@@ -196,6 +295,7 @@ public partial class Main : Node3D
             : _site.Done ? "House finished! Contract paid."
             : $"{_site.Current.Name}: {_site.Progress:P0}  (phase cost ${_site.Current.Cost:N0})";
         _hud.Text = $"ByteBuild Construction\nDay {(int)_day + 1}\nMoney: ${_site.Money:N0}\n{status}"
+            + (_waitingFor != null ? $"\n⏳ Waiting for {_waitingFor}" : "")
             + (_site.Blocked != null ? $"\n⚠ {_site.Blocked}" : "")
             + "\n\nWASD: move   Right mouse: rotate   Wheel: zoom   R: roofs on/off";
     }

@@ -23,7 +23,7 @@ public partial class House : Node3D
     readonly List<Wall> _walls = new();
     readonly List<Node3D> _openings = new(), _rooms = new();
     RandomNumberGenerator _rng;
-    Node3D _pit, _pile, _formwork, _rebar, _slab, _scaffold, _roof, _gables, _gablePlaster, _ridge, _floors;
+    Node3D _pit, _formwork, _rebar, _slab, _scaffold, _roof, _gables, _gablePlaster, _ridge, _floors;
     MultiMeshInstance3D _blocks, _plaster, _rafters, _tiles;
 
     public override void _Ready()
@@ -45,8 +45,6 @@ public partial class House : Node3D
 
         _pit.Visible = dig < 1;
         _pit.Scale = new Vector3(1, Mathf.Max(1 - dig, 0.001f), 1);
-        _pile.Visible = dig > 0 && phase <= 1;
-        _pile.Scale = new Vector3(1, Mathf.Max(dig, 0.001f), 1);
         _formwork.Visible = phase == 1;
         _rebar.Visible = phase == 1 && p < 0.7f;
         float slab = Mathf.Clamp((found - 0.3f) / 0.7f, 0, 1);
@@ -93,8 +91,6 @@ public partial class House : Node3D
         var soil = Mat(new Color(0.36f, 0.27f, 0.18f), 1);
         _pit = Pivot(this, new Vector3(0, -Dig, 0));
         MakeBox(_pit, new Vector3(0, Dig / 2, 0), new Vector3(PitW, Dig, PitD), soil);
-        _pile = Pivot(this, new Vector3(-2, 0, -D / 2 - 4.5f)); // excavated soil heap behind the house
-        _pile.AddChild(new MeshInstance3D { Mesh = new PrismMesh { Size = new Vector3(9, 2.2f, 5) }, Position = new Vector3(0, 1.1f, 0), MaterialOverride = soil });
 
         float sw = W + 0.2f, sd = D + 0.2f, sh = Dig + Base;
         _slab = Pivot(this, new Vector3(0, -Dig, 0));

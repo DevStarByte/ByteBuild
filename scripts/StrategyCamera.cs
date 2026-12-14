@@ -3,7 +3,8 @@ using Godot;
 // Strategy view: WASD/arrows pan, right mouse drag rotates, wheel zooms.
 public partial class StrategyCamera : Node3D
 {
-    float _yaw = -0.6f, _pitch = -0.7f, _distance = 45f;
+    public float Distance = 45f;
+    float _yaw = -0.6f, _pitch = -0.7f;
     Camera3D _cam;
 
     public override void _Ready()
@@ -22,26 +23,27 @@ public partial class StrategyCamera : Node3D
         }
         else if (e is InputEventMouseButton b && b.Pressed)
         {
-            if (b.ButtonIndex == MouseButton.WheelUp) _distance = Mathf.Max(8, _distance * 0.9f);
-            if (b.ButtonIndex == MouseButton.WheelDown) _distance = Mathf.Min(200, _distance * 1.1f);
+            if (b.ButtonIndex == MouseButton.WheelUp) Distance = Mathf.Max(8, Distance * 0.9f);
+            if (b.ButtonIndex == MouseButton.WheelDown) Distance = Mathf.Min(200, Distance * 1.1f);
         }
         Apply();
     }
 
     public override void _Process(double delta)
     {
+        Apply();
         var input = new Vector2(
             (Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right) ? 1 : 0) - (Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left) ? 1 : 0),
             (Input.IsKeyPressed(Key.S) || Input.IsKeyPressed(Key.Down) ? 1 : 0) - (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up) ? 1 : 0));
         if (input == Vector2.Zero) return;
-        var move = new Vector3(input.X, 0, input.Y).Rotated(Vector3.Up, _yaw) * _distance * (float)delta;
+        var move = new Vector3(input.X, 0, input.Y).Rotated(Vector3.Up, _yaw) * Distance * (float)delta;
         Position += move;
     }
 
     void Apply()
     {
         Rotation = new Vector3(0, _yaw, 0);
-        _cam.Position = new Vector3(0, 0, _distance).Rotated(Vector3.Right, _pitch);
+        _cam.Position = new Vector3(0, 0, Distance).Rotated(Vector3.Right, _pitch);
         _cam.LookAt(GlobalPosition, Vector3.Up);
     }
 }
