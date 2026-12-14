@@ -25,6 +25,7 @@ public partial class SiteRig : Node3D
                 var plot = career.Plots[site.Plot];
                 Position = new Vector3(plot.X, 0, plot.Z);
                 _truckLoad = 0;
+                _crew.SetType(BuildingType.All[_job.Type]);
                 // A job loaded mid-way through walls or roof already has its materials on site.
                 _delivered = _job.PhaseIndex is 2 or 3 && (_job.PhaseDays > 0 || _job.PhasePaid) ? _job.PhaseIndex : -1;
             }

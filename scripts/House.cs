@@ -1,20 +1,20 @@
 using System.Collections.Generic;
 using Godot;
 
-// A procedural family house that can be shown at any construction stage (same order as Construction.HousePhases).
+// A procedural building (family house, shop, apartments, offices, museum) that can be shown at any construction stage.
 public partial class House : Node3D
 {
     public static bool ShowRoofs = true;
     public Color PlasterColor = new(0.93f, 0.9f, 0.84f);
     public Color RoofColor = new(0.6f, 0.24f, 0.16f);
     public int Seed = 1;
+    public BuildingType Type = BuildingType.All[0];
 
-    public const float W = 12, D = 10, PitW = W + 0.6f, PitD = D + 0.6f, Dig = 0.8f;
-    const float T = 0.3f, TI = 0.15f, Base = 0.3f, H = 2.75f, Course = 0.25f, Block = 0.5f, Overhang = 0.5f;
+    // The pit fits the largest building type, so every plot's hole in the ground is the same size.
+    public const float PitW = 15.6f, PitD = 12.6f, Dig = 0.8f;
+    const float T = 0.3f, TI = 0.15f, Base = 0.3f, Course = 0.25f, Block = 0.5f, Overhang = 0.5f;
     static readonly float Pitch = Mathf.DegToRad(35);
-    static readonly float WallTop = Base + H;
-    static readonly float Rise = D / 2 * Mathf.Tan(Pitch);
-    static readonly float RidgeY = WallTop + Rise;
+    float W, D, H, WallTop, Rise, RidgeY;
 
     static readonly Color Brick = new(0.74f, 0.46f, 0.34f),
         Wood = new(0.55f, 0.37f, 0.22f),
@@ -25,18 +25,28 @@ public partial class House : Node3D
     record Wall(Vector3 A, Vector3 Dir, float Len, float Thick, bool Exterior, Opening[] Open);
 
     readonly List<Wall> _walls = new();
-    readonly List<Node3D> _openings = new(), _rooms = new();
+    readonly List<Node3D> _openings = new(), _rooms = new(), _decks = new();
     RandomNumberGenerator _rng;
     Node3D _pit, _formwork, _rebar, _slab, _scaffold, _roof, _gables, _gablePlaster, _ridge, _floors;
+    Node3D _trim; // front extras (awning, balconies, porch): appear with the finished roof but stay when roofs are hidden
     MultiMeshInstance3D _blocks, _plaster, _rafters, _tiles;
 
     public override void _Ready()
     {
         _rng = new RandomNumberGenerator { Seed = (ulong)Seed };
-        DefineWalls();
+        W = Type.W;
+        D = Type.D;
+        H = Type.H;
+        WallTop = Base + H;
+        Rise = D / 2 * Mathf.Tan(Pitch);
+        RidgeY = WallTop + Rise;
+        if (Type.Kind == Kind.House) DefineWalls();
+        else DefineWalls(Type.Kind);
+        _trim = Pivot(this, Vector3.Zero);
         BuildGroundWork();
         BuildWalls();
-        BuildRoof();
+        if (Type.FlatRoof) BuildFlatRoof();
+        else BuildRoof();
         BuildFinishing();
         ShowStage(Construction.HousePhases.Length, 1);
     }
@@ -56,6 +66,7 @@ public partial class House : Node3D
         _slab.Scale = new Vector3(1, Mathf.Max(slab, 0.001f), 1);
 
         Reveal(_blocks, walls);
+        Reveal(_decks, walls * Type.Floors - 1); // upper floor slabs go in as each storey's walls are done
         _scaffold.Visible = phase == 2 || phase == 3;
 
         _roof.Visible = ShowRoofs;
@@ -63,6 +74,7 @@ public partial class House : Node3D
         Reveal(_rafters, roof / 0.3f);
         Reveal(_tiles, (roof - 0.3f) / 0.7f);
         _ridge.Visible = roof >= 1;
+        _trim.Visible = roof >= 1;
 
         Reveal(_plaster, fin / 0.4f);
         _gablePlaster.Visible = fin >= 0.4f;
@@ -122,7 +134,7 @@ public partial class House : Node3D
 
         _scaffold = Pivot(this, Vector3.Zero);
         var metal = Mat(new Color(0.6f, 0.62f, 0.64f), 0.4f, 0.8f);
-        float sx = W / 2 + 0.8f, sz = D / 2 + 0.8f, top = 6f;
+        float sx = W / 2 + 0.8f, sz = D / 2 + 0.8f, top = Type.FlatRoof ? WallTop + 1.2f : 6f;
         var poles = new List<Vector3>();
         for (int i = 0; i <= 8; i++)
         {
@@ -140,7 +152,7 @@ public partial class House : Node3D
 
         foreach (var p in poles)
             MakeBox(_scaffold, p + new Vector3(0, top / 2, 0), new Vector3(0.05f, top, 0.05f), metal);
-        foreach (var level in new[] { 1.3f, 2.8f, 4.3f })
+        for (float level = 1.3f; level < top - 0.4f; level += 1.5f)
         {
             foreach (var s in new[] { 1, -1 })
             {
@@ -346,7 +358,9 @@ public partial class House : Node3D
                 TBox(g, Piece(w, uc, o.Y1 - 0.035f, ow, 0.07f, 0.12f), frame);
                 if (o.Y0 == 0)
                 {
-                    TBox(g, Piece(w, uc, yc - 0.02f, ow - 0.14f, oh - 0.07f, 0.06f), doorMat);
+                    bool glassDoor = Type.Kind is Kind.Shop or Kind.Office;
+                    TBox(g, Piece(w, uc, yc - 0.02f, ow - 0.14f, oh - 0.07f, glassDoor ? 0.03f : 0.06f), glassDoor ? glass : doorMat);
+                    if (glassDoor) TBox(g, Piece(w, uc, yc, 0.06f, oh, 0.1f), frame);
                     continue;
                 }
 
@@ -362,6 +376,11 @@ public partial class House : Node3D
 
     void BuildInterior()
     {
+        if (Type.Kind != Kind.House)
+        {
+            BuildInteriorFor(Type.Kind);
+            return;
+        }
         _floors = Pivot(this, Vector3.Zero);
         var wood = Mat(new Color(0.6f, 0.42f, 0.26f), 0.6f);
         var tile = Mat(new Color(0.82f, 0.82f, 0.8f), 0.3f);
@@ -444,6 +463,267 @@ public partial class House : Node3D
         F(3.1f, 0, -4.35f, 0.05f, 0.72f, 0.55f, oak);
         F(4.1f, 0, -4.35f, 0.05f, 0.72f, 0.55f, oak);
         F(3.6f, 0, -3.8f, 0.45f, 0.45f, 0.45f, new Color(0.8f, 0.3f, 0.25f));
+    }
+
+    // ---------- other building types ----------
+
+    // Outer walls with each type's windows and doors (u along the wall, y above the floor slab), plus any inner walls.
+    void DefineWalls(Kind kind)
+    {
+        float fh = Type.FloorH, side = D - 2 * T;
+        var front = new List<Opening>();
+        var back = new List<Opening>();
+        var left = new List<Opening>();
+        var right = new List<Opening>();
+        Opening O(float u0, float u1, float y0, float y1) => new(u0, u1, y0, y1);
+
+        // A row of windows on every floor, leaving out any that would hit `skip` on the ground floor.
+        void Grid(List<Opening> wall, float len, float width, float sill, float top, float pitch, (float a, float b)? skip = null)
+        {
+            int n = (int)((len - 0.8f) / pitch);
+            float start = (len - (n - 1) * pitch - width) / 2;
+            for (int f = 0; f < Type.Floors; f++)
+                for (int i = 0; i < n; i++)
+                {
+                    float u0 = start + i * pitch, u1 = u0 + width;
+                    if (f == 0 && skip is { } k && u1 > k.a - 0.3f && u0 < k.b + 0.3f) continue;
+                    wall.Add(O(u0, u1, f * fh + sill, f * fh + top));
+                }
+        }
+
+        switch (kind)
+        {
+            case Kind.Shop: // big display windows and a glass door on the street; a storeroom at the back
+                front.AddRange(new[] { O(0.7f, 4.7f, 0.45f, 2.9f), O(5.3f, 6.7f, 0, 2.9f), O(7.3f, 11.3f, 0.45f, 2.9f) });
+                back.AddRange(new[] { O(1f, 2f, 0, 2.25f), O(7f, 8.4f, 1.2f, 2.25f) });
+                left.Add(O(3.5f, 5.9f, 1f, 2.6f));
+                right.Add(O(3.5f, 5.9f, 1f, 2.6f));
+                _walls.Add(new(new Vector3(-W / 2 + T, Base, -D / 2 + 3f), Vector3.Right, W - 2 * T, TI, false, new[] { O(1f, 2f, 0, 2.25f) }));
+                break;
+            case Kind.Apartments: // pairs of windows on each floor, a front door in the middle
+            {
+                var door = (W / 2 - 0.6f, W / 2 + 0.6f);
+                front.Add(O(door.Item1, door.Item2, 0, 2.25f));
+                Grid(front, W, 1.2f, 0.8f, 2.2f, 2.6f, door);
+                Grid(back, W, 1.2f, 0.8f, 2.2f, 2.6f);
+                Grid(left, side, 1.2f, 0.8f, 2.2f, 3.4f);
+                Grid(right, side, 1.2f, 0.8f, 2.2f, 3.4f);
+                break;
+            }
+            case Kind.Office: // ribbon windows all round, a wide glass entrance
+            {
+                var door = (W / 2 - 1.2f, W / 2 + 1.2f);
+                front.Add(O(door.Item1, door.Item2, 0, 2.6f));
+                Grid(front, W, 1.6f, 0.9f, 2.6f, 2f, door);
+                Grid(back, W, 1.6f, 0.9f, 2.6f, 2f);
+                Grid(left, side, 1.6f, 0.9f, 2.6f, 2f);
+                Grid(right, side, 1.6f, 0.9f, 2.6f, 2f);
+                break;
+            }
+            case Kind.Museum: // a tall hall: grand entrance, tall narrow windows
+                front.Add(O(W / 2 - 1.5f, W / 2 + 1.5f, 0, 4.5f));
+                foreach (var u in new[] { 1.5f, 4f, W - 5f, W - 2.5f }) front.Add(O(u, u + 1f, 1.2f, 4.8f));
+                back.Add(O(W / 2 - 0.6f, W / 2 + 0.6f, 0, 2.4f));
+                foreach (var u in new[] { 2.2f, 5.2f, 8.2f })
+                {
+                    left.Add(O(u, u + 1f, 1.2f, 4.8f));
+                    right.Add(O(u, u + 1f, 1.2f, 4.8f));
+                }
+                break;
+        }
+        // Same corner layout as the house: front and back run the full width, the sides fit between them.
+        _walls.Insert(0, new(new Vector3(-W / 2, Base, D / 2 - T / 2), Vector3.Right, W, T, true, front.ToArray()));
+        _walls.Insert(1, new(new Vector3(-W / 2, Base, -D / 2 + T / 2), Vector3.Right, W, T, true, back.ToArray()));
+        _walls.Insert(2, new(new Vector3(-W / 2 + T / 2, Base, -D / 2 + T), Vector3.Back, side, T, true, left.ToArray()));
+        _walls.Insert(3, new(new Vector3(W / 2 - T / 2, Base, -D / 2 + T), Vector3.Back, side, T, true, right.ToArray()));
+
+        var concrete = Mat(new Color(0.62f, 0.62f, 0.6f), 0.9f);
+        for (int f = 1; f < Type.Floors; f++) // upper floors: a slab inside the walls at each storey
+        {
+            var deck = Pivot(this, Vector3.Zero);
+            MakeBox(deck, new Vector3(0, Base + f * fh - 0.12f, 0), new Vector3(W - 2 * T, 0.24f, D - 2 * T), concrete);
+            _decks.Add(deck);
+        }
+    }
+
+    // A flat roof: concrete deck panels, then the waterproof covering, then the parapet and each type's extras.
+    void BuildFlatRoof()
+    {
+        _roof = Pivot(this, Vector3.Zero);
+        _gables = Pivot(_roof, Vector3.Zero);
+        _gablePlaster = Pivot(_roof, Vector3.Zero);
+        var deck = new List<(Transform3D, Color)>();
+        var cover = new List<(Transform3D, Color)>();
+        const float panel = 1.5f;
+        for (float x = -W / 2; x < W / 2 - 0.01f; x += panel)
+            for (float z = -D / 2; z < D / 2 - 0.01f; z += panel)
+            {
+                float x1 = Mathf.Min(x + panel, W / 2), z1 = Mathf.Min(z + panel, D / 2);
+                var c = new Vector3((x + x1) / 2, 0, (z + z1) / 2);
+                deck.Add((new Transform3D(Basis.Identity.Scaled(new Vector3(x1 - x - 0.02f, 0.22f, z1 - z - 0.02f)), c + Vector3.Up * (WallTop + 0.11f)), Vary(new Color(0.62f, 0.62f, 0.6f), 0.04f)));
+                cover.Add((new Transform3D(Basis.Identity.Scaled(new Vector3(x1 - x, 0.04f, z1 - z)), c + Vector3.Up * (WallTop + 0.24f)), Vary(new Color(0.3f, 0.3f, 0.31f), 0.08f)));
+            }
+        _rafters = Multi(deck, 0.9f, _roof);
+        _tiles = Multi(cover, 0.95f, _roof);
+
+        _ridge = Pivot(_roof, Vector3.Zero);
+        var parapet = Mat(PlasterColor, 0.85f);
+        var cap = Mat(new Color(0.75f, 0.75f, 0.73f), 0.6f);
+        float py = WallTop + 0.55f;
+        foreach (var s in new[] { 1, -1 })
+        {
+            MakeBox(_ridge, new Vector3(0, py, s * (D / 2 - T / 2)), new Vector3(W + 0.04f, 0.6f, T + 0.04f), parapet);
+            MakeBox(_ridge, new Vector3(s * (W / 2 - T / 2), py, 0), new Vector3(T + 0.04f, 0.6f, D), parapet);
+            MakeBox(_ridge, new Vector3(0, py + 0.32f, s * (D / 2 - T / 2)), new Vector3(W + 0.1f, 0.06f, T + 0.1f), cap);
+            MakeBox(_ridge, new Vector3(s * (W / 2 - T / 2), py + 0.32f, 0), new Vector3(T + 0.1f, 0.06f, D), cap);
+        }
+
+        var metal = Mat(new Color(0.65f, 0.67f, 0.7f), 0.35f, 0.7f);
+        switch (Type.Kind)
+        {
+            case Kind.Shop: // a lit sign on the parapet and an awning over the windows
+            {
+                string[] names = { "CORNER SHOP", "BAKERY", "HARDWARE", "FLOWERS", "GROCER" };
+                MakeBox(_trim, new Vector3(0, WallTop + 0.9f, D / 2 + 0.05f), new Vector3(6f, 0.9f, 0.12f), Mat(new Color(0.15f, 0.25f, 0.35f), 0.4f));
+                _trim.AddChild(new Label3D
+                {
+                    Text = names[Seed % names.Length], Font = Ui.Display, FontSize = 64, PixelSize = 0.01f, Modulate = new Color(1f, 0.95f, 0.8f),
+                    Position = new Vector3(0, WallTop + 0.9f, D / 2 + 0.12f), OutlineSize = 0,
+                });
+                var awning = new MeshInstance3D
+                {
+                    Mesh = new BoxMesh { Size = new Vector3(W - 1f, 0.05f, 1.3f) }, Position = new Vector3(0, Base + 3.1f, D / 2 + 0.6f),
+                    RotationDegrees = new Vector3(-15, 0, 0), MaterialOverride = Mat(new Color(0.75f, 0.2f, 0.15f), 0.8f),
+                };
+                _trim.AddChild(awning);
+                break;
+            }
+            case Kind.Apartments: // stair housing on the roof, balconies on the upper floors
+            {
+                MakeBox(_ridge, new Vector3(-W / 4, WallTop + 1.4f, -D / 4), new Vector3(2.6f, 2.4f, 2.6f), parapet);
+                var rail = new StandardMaterial3D { AlbedoColor = new Color(0.7f, 0.8f, 0.85f, 0.35f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha, Roughness = 0.1f };
+                var post = Mat(new Color(0.6f, 0.62f, 0.64f), 0.4f, 0.7f);
+                for (int f = 1; f < Type.Floors; f++)
+                    foreach (var u in new[] { 1.9f, W - 1.9f })
+                    {
+                        float x = -W / 2 + u, y = Base + f * Type.FloorH;
+                        MakeBox(_trim, new Vector3(x, y, D / 2 + 0.6f), new Vector3(2.2f, 0.15f, 1.2f), cap);
+                        MakeBox(_trim, new Vector3(x, y + 0.55f, D / 2 + 1.18f), new Vector3(2.2f, 0.9f, 0.03f), rail); // glass balustrade
+                        MakeBox(_trim, new Vector3(x, y + 1.02f, D / 2 + 1.18f), new Vector3(2.24f, 0.05f, 0.06f), post);
+                    }
+                break;
+            }
+            case Kind.Office: // air-conditioning units and a mast
+                for (int i = 0; i < 3; i++)
+                    MakeBox(_ridge, new Vector3(-W / 2 + 3 + i * 3, WallTop + 0.75f, -D / 4), new Vector3(1.8f, 1f, 1.2f), metal);
+                _ridge.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.04f, BottomRadius = 0.06f, Height = 4f }, Position = new Vector3(W / 2 - 1.5f, WallTop + 2.2f, -D / 2 + 1.5f), MaterialOverride = metal });
+                MakeBox(_trim, new Vector3(0, Base + 2.75f, D / 2 + 0.7f), new Vector3(4f, 0.12f, 1.4f), metal); // entrance canopy
+                break;
+            case Kind.Museum: // a columned porch with steps and a pediment
+            {
+                var stone = Mat(new Color(0.88f, 0.85f, 0.78f), 0.7f);
+                float pz = D / 2 + 1.6f;
+                for (int i = 0; i < 3; i++) // steps up to the porch
+                    MakeBox(_trim, new Vector3(0, 0.1f + i * 0.15f, D / 2 + 1.2f + 1.2f - i * 0.4f), new Vector3(W - 2f - i * 0.5f, 0.3f + i * 0.3f, 0.5f), stone);
+                for (int i = 0; i < 6; i++)
+                {
+                    float x = -W / 2 + 2f + i * (W - 4f) / 5;
+                    _trim.AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.3f, BottomRadius = 0.36f, Height = H + 0.2f }, Position = new Vector3(x, Base + H / 2, pz), MaterialOverride = stone });
+                }
+                MakeBox(_ridge, new Vector3(0, WallTop + 0.3f, pz - 0.6f), new Vector3(W - 2.6f, 0.6f, 2.4f), stone); // beam over the columns
+                _ridge.AddChild(new MeshInstance3D { Mesh = new PrismMesh { Size = new Vector3(W - 2.6f, 1.8f, 2.4f) }, Position = new Vector3(0, WallTop + 1.5f, pz - 0.6f), MaterialOverride = stone });
+                break;
+            }
+        }
+    }
+
+    void BuildInteriorFor(Kind kind)
+    {
+        _floors = Pivot(this, Vector3.Zero);
+        float iw = W - 2 * T, id = D - 2 * T;
+        var stone = Mat(new Color(0.8f, 0.78f, 0.74f), 0.3f);
+        var wood = Mat(new Color(0.6f, 0.42f, 0.26f), 0.6f);
+        MakeBox(_floors, new Vector3(0, Base + 0.01f, 0), new Vector3(iw, 0.02f, id), kind is Kind.Museum or Kind.Shop ? stone : wood);
+
+        // Tall buildings are furnished on the top floor: that is the floor you look into with roofs hidden.
+        float top = (Type.Floors - 1) * Type.FloorH;
+        if (top > 0) MakeBox(_floors, new Vector3(0, Base + top + 0.01f, 0), new Vector3(iw, 0.02f, id), wood);
+        Node3D room = null;
+        void F(float x, float y0, float z, float sx, float sy, float sz, Color c, float rough = 0.8f) =>
+            MakeBox(room, new Vector3(x, Base + top + 0.02f + y0 + sy / 2, z), new Vector3(sx, sy, sz), Mat(c, rough));
+        Node3D NewRoom()
+        {
+            var r = Pivot(this, Vector3.Zero);
+            _rooms.Add(r);
+            return r;
+        }
+        var white = new Color(0.93f, 0.93f, 0.92f);
+        var dark = new Color(0.1f, 0.1f, 0.11f);
+        var oak = new Color(0.6f, 0.45f, 0.3f);
+        Color[] goods = { new(0.85f, 0.3f, 0.2f), new(0.95f, 0.8f, 0.3f), new(0.3f, 0.55f, 0.8f), new(0.4f, 0.7f, 0.35f) };
+
+        switch (kind)
+        {
+            case Kind.Shop:
+                room = NewRoom(); // shelves with goods
+                for (int r = 0; r < 3; r++)
+                {
+                    float x = -3.5f + r * 2.6f;
+                    F(x, 0, 0.6f, 0.5f, 1.5f, 3.2f, white, 0.5f);
+                    for (int k = 0; k < 6; k++)
+                        F(x, 0.3f + (k % 3) * 0.45f, -0.6f + (k / 3) * 2.4f, 0.55f, 0.3f, 0.7f, goods[(r + k) % goods.Length]);
+                }
+                room = NewRoom(); // the counter by the door, fridges along the wall
+                F(3.6f, 0, 3.2f, 2.2f, 1f, 0.7f, oak, 0.5f);
+                F(3.6f, 1f, 3.2f, 0.4f, 0.35f, 0.3f, dark, 0.3f);
+                F(-W / 2 + T + 0.4f, 0, 0.6f, 0.7f, 2f, 4.5f, new Color(0.85f, 0.88f, 0.9f), 0.15f);
+                room = NewRoom(); // boxes in the storeroom
+                for (int k = 0; k < 6; k++) F(-4f + k * 1.4f, 0, -D / 2 + 1.5f, 0.9f, 0.6f + (k % 3) * 0.4f, 0.9f, new Color(0.65f, 0.5f, 0.32f));
+                break;
+            case Kind.Apartments:
+                room = NewRoom(); // two ground-floor flats: sofas, kitchens, beds
+                foreach (var sx in new[] { -1, 1 })
+                {
+                    F(sx * 3.5f, 0, 2.5f, 2f, 0.45f, 0.9f, new Color(0.3f, 0.36f, 0.45f));
+                    F(sx * 3.5f, 0, 0.6f, 2.4f, 0.9f, 0.6f, white, 0.4f);
+                    F(sx * 4.2f, 0, -2.8f, 1.6f, 0.45f, 2f, oak);
+                    F(sx * 4.2f, 0.45f, -2.8f, 1.5f, 0.15f, 1.9f, white);
+                }
+                room = NewRoom(); // the stairwell
+                F(0, 0, -2f, 2f, Type.FloorH, 0.15f, white, 0.8f);
+                break;
+            case Kind.Office:
+                room = NewRoom(); // a meeting table
+                F(0, 0.72f, D / 2 - 2.2f, 3f, 0.05f, 1.2f, oak, 0.4f);
+                room = NewRoom(); // desks with screens and chairs
+                for (int r = 0; r < 2; r++)
+                    for (int k = 0; k < 4; k++)
+                    {
+                        float x = -4.5f + k * 3f, z = -1.2f - r * 2.4f;
+                        F(x, 0.72f, z, 1.5f, 0.05f, 0.75f, white, 0.4f);
+                        F(x, 0, z, 0.06f, 0.72f, 0.7f, dark);
+                        F(x, 0.77f, z - 0.2f, 0.6f, 0.4f, 0.04f, dark, 0.2f);
+                        F(x, 0, z + 0.6f, 0.5f, 0.5f, 0.5f, new Color(0.2f, 0.3f, 0.45f));
+                    }
+                break;
+            case Kind.Museum:
+                room = NewRoom(); // statues on plinths
+                for (int k = 0; k < 4; k++)
+                {
+                    float x = -4.5f + k * 3f;
+                    F(x, 0, -1.5f, 1f, 1f, 1f, white, 0.4f);
+                    room.AddChild(new MeshInstance3D { Mesh = new CapsuleMesh { Radius = 0.25f, Height = 1.6f }, Position = new Vector3(x, Base + top + 1.85f, -1.5f), MaterialOverride = Mat(new Color(0.78f, 0.74f, 0.66f), 0.5f) });
+                }
+                room = NewRoom(); // paintings on the walls and benches
+                foreach (var sx in new[] { -1, 1 })
+                    for (int k = 0; k < 3; k++)
+                        F(sx * (W / 2 - T - 0.05f), 1.6f, -3.5f + k * 3f, 0.05f, 1.4f, 1.8f, goods[(k + (sx > 0 ? 2 : 0)) % goods.Length], 0.6f);
+                F(0, 0, 2f, 3f, 0.45f, 0.6f, oak, 0.5f);
+                room = NewRoom(); // the centrepiece: a skeleton on a stand
+                F(0, 0, -4f, 5f, 0.4f, 1.6f, dark, 0.5f);
+                for (int k = 0; k < 9; k++) F(-2f + k * 0.5f, 1.4f + Mathf.Sin(k * 0.7f) * 0.3f, -4f, 0.12f, 0.9f - Mathf.Abs(k - 4) * 0.08f, 0.9f, new Color(0.9f, 0.87f, 0.8f), 0.6f);
+                break;
+        }
     }
 
     // ---------- helpers ----------

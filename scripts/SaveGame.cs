@@ -12,6 +12,8 @@ public class SaveGame
     public int Money, Credit, Reputation, Built;
     public bool Sandbox, Overtime;
     public Dictionary<string, int> RivalHouses;
+    public long BuiltValue;
+    public Dictionary<string, long> RivalValue;
     public bool[] Open;
     public List<Plot> Plots;
     public List<Offer> Offers;
@@ -21,7 +23,7 @@ public class SaveGame
     public List<ContractData> Backlog;
 
     public record BidData(int Plot, int Price, Quality Quality);
-    public record JobData(int Price, string Client, string Address, Quality Quality, int PhaseIndex, double PhaseDays, bool PhasePaid);
+    public record JobData(int Price, string Client, string Address, Quality Quality, int PhaseIndex, double PhaseDays, bool PhasePaid, int Type = 0, int Value = 0);
     public record ContractData(JobData Job, int Plot, double Due);
     public record SiteData(int Team, JobData Job, int Plot, double Due, double Signed, double StallUntil, double HandoverAt, bool Inspected);
 
@@ -30,12 +32,13 @@ public class SaveGame
     public string ToJson() => JsonSerializer.Serialize(this, Options);
     public static SaveGame FromJson(string json) => JsonSerializer.Deserialize<SaveGame>(json, Options);
 
-    public static JobData Pack(Construction j) => j == null ? null : new(j.Price, j.Client, j.Address, j.Quality, j.PhaseIndex, j.PhaseDays, j.PhasePaid);
+    public static JobData Pack(Construction j) => j == null ? null : new(j.Price, j.Client, j.Address, j.Quality, j.PhaseIndex, j.PhaseDays, j.PhasePaid, j.Type, j.Value);
 
     public static Construction Unpack(JobData d, Account bank) => d == null ? null : new Construction
     {
         Bank = bank, Price = d.Price, Client = d.Client, Address = d.Address, Quality = d.Quality,
         Started = true, PhaseIndex = d.PhaseIndex, PhaseDays = d.PhaseDays, PhasePaid = d.PhasePaid,
+        Type = d.Type, Phases = BuildingType.All[d.Type].Phases, JobName = BuildingType.All[d.Type].Name, Value = d.Value,
     };
 
     public static void SelfCheck()

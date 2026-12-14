@@ -6,10 +6,27 @@ using Godot;
 // around the house (on the ring between walls and scaffolding) and in through the front door.
 public partial class Crew : Node3D
 {
-    const float RX = House.W / 2 + 0.35f, RZ = House.D / 2 + 0.45f; // walking ring just outside the walls
-    const float Plank1 = 1.33f, Plank2 = 2.83f; // scaffold plank tops
-    static readonly Vector3 DoorOut = new(0.8f, 0, RZ), DoorIn = new(0.8f, 0.32f, 4.3f);
-    static readonly Vector2[] Corners = { new(RX, RZ), new(-RX, RZ), new(-RX, -RZ), new(RX, -RZ) };
+    // The building being worked on decides the walking ring (just outside its walls) and where its door is.
+    BuildingType _type;
+    float RX, RZ;
+    Vector3 DoorOut, DoorIn;
+    Vector2[] Corners;
+
+    public Crew() => SetType(BuildingType.All[0]);
+
+    public void SetType(BuildingType t)
+    {
+        _type = t;
+        RX = t.W / 2 + 0.35f;
+        RZ = t.D / 2 + 0.45f;
+        DoorOut = new Vector3(t.DoorX, 0, RZ);
+        DoorIn = new Vector3(t.DoorX, 0.32f, t.D / 2 - 0.7f);
+        Corners = new[] { new Vector2(RX, RZ), new Vector2(-RX, RZ), new Vector2(-RX, -RZ), new Vector2(RX, -RZ) };
+        foreach (var w in _workers) w.Steps.Clear();
+    }
+
+    // Scaffold planks are at 1.33 m and every 1.5 m above; the highest one below `height`, or the ground.
+    static float Plank(float height) => height < 1.4f ? 0 : 1.33f + 1.5f * Mathf.Floor((height - 1.4f) / 1.5f);
 
     readonly List<Worker> _workers = new();
     readonly RandomNumberGenerator _rng = new() { Seed = 42 };
@@ -94,8 +111,8 @@ public partial class Crew : Node3D
             case 1: // in the pit, on the rising slab
             {
                 float slab = Mathf.Clamp((p - 0.3f) / 0.7f, 0, 1);
-                var spot = new Vector3(_rng.RandfRange(-5.4f, 5.4f), -House.Dig + (House.Dig + 0.3f) * slab,
-                    _rng.RandfRange(-4.4f, 4.4f));
+                var spot = new Vector3(_rng.RandfRange(-_type.W / 2 + 0.6f, _type.W / 2 - 0.6f), -House.Dig + (House.Dig + 0.3f) * slab,
+                    _rng.RandfRange(-_type.D / 2 + 0.6f, _type.D / 2 - 0.6f));
                 Go(w, Direct(at, spot), _rng.RandfRange(2.5f, 4.5f), Worker.Anim.Shovel, spot + new Vector3(0, 0, -1),
                     null);
                 break;
@@ -107,7 +124,7 @@ public partial class Crew : Node3D
                 float left = walls ? 1 - p : 1 - Mathf.Clamp((p - 0.3f) / 0.7f, 0, 1);
                 int pallets = Mathf.Max(1, Mathf.CeilToInt(left * 5));
                 var pallet = new Vector3(8.5f, 0, 3 - _rng.RandiRange(0, pallets - 1) * 1.6f);
-                float lvl = walls ? (p * 2.75f > 1.4f ? Plank1 : 0) : Plank2;
+                float lvl = walls ? Plank(p * _type.H) : _type.FlatRoof ? Plank(_type.H + 0.3f) : 2.83f; // roofers stand at the eaves
                 var spot = RingPoint(lvl, walls);
                 var carry = walls ? Brick : p < 0.3f ? Timber : Tile;
                 Go(w, Route(at, pallet, 0), 1.0f, Worker.Anim.Shovel, pallet + Vector3.Right, null);
@@ -124,7 +141,9 @@ public partial class Crew : Node3D
                 }
                 else
                 {
-                    var spot = new Vector3(_rng.RandfRange(-4.6f, 0.6f), 0.32f, _rng.RandfRange(0.8f, 3.6f));
+                    var spot = _type.Kind == Kind.House
+                        ? new Vector3(_rng.RandfRange(-4.6f, 0.6f), 0.32f, _rng.RandfRange(0.8f, 3.6f)) // the living room: other rooms are walled off
+                        : new Vector3(_rng.RandfRange(-_type.W / 2 + 1.5f, _type.W / 2 - 1.5f), 0.32f, _rng.RandfRange(0.5f, _type.D / 2 - 1.2f));
                     Go(w, Route(at, spot, 0), _rng.RandfRange(3, 5), Worker.Anim.Hammer, spot + new Vector3(-1, 0, 0),
                         null);
                 }
@@ -154,10 +173,10 @@ public partial class Crew : Node3D
         return new Vector3(q.X, lvl, q.Y);
     }
 
-    static bool Inside(Vector3 p) => Mathf.Abs(p.X) < RX - 0.2f && Mathf.Abs(p.Z) < RZ - 0.2f;
+    bool Inside(Vector3 p) => Mathf.Abs(p.X) < RX - 0.2f && Mathf.Abs(p.Z) < RZ - 0.2f;
 
     // Path from one point to another without walking through walls: out through the door, around the ring, in through the door.
-    public static List<Vector3> Route(Vector3 from, Vector3 to, float lvl)
+    public List<Vector3> Route(Vector3 from, Vector3 to, float lvl)
     {
         var path = new List<Vector3>();
         var cur = from;
@@ -182,7 +201,7 @@ public partial class Crew : Node3D
     }
 
     // Nearest point on the ring rectangle.
-    static Vector2 Project(Vector2 q)
+    Vector2 Project(Vector2 q)
     {
         var c = new Vector2(Mathf.Clamp(q.X, -RX, RX), Mathf.Clamp(q.Y, -RZ, RZ));
         if (Mathf.Abs(c.X) < RX && Mathf.Abs(c.Y) < RZ)
@@ -195,7 +214,7 @@ public partial class Crew : Node3D
     }
 
     // Position along the ring perimeter, measured from corner 0 through corners 1, 2, 3.
-    static float Param(Vector2 q, out float total)
+    float Param(Vector2 q, out float total)
     {
         float acc = 0, found = -1;
         for (int i = 0; i < 4; i++)
@@ -211,7 +230,7 @@ public partial class Crew : Node3D
     }
 
     // The ring corners passed when walking the shorter way from a to b.
-    static List<Vector2> CornersBetween(Vector2 a, Vector2 b)
+    List<Vector2> CornersBetween(Vector2 a, Vector2 b)
     {
         float ta = Param(a, out float total), tb = Param(b, out _);
         float fwd = Mathf.PosMod(tb - ta, total);
@@ -240,7 +259,9 @@ public partial class Crew : Node3D
     }
 
     // Self-check for the routing: run with "-- --selftest".
-    public static void SelfCheck()
+    public static void SelfCheck() => new Crew().Check();
+
+    void Check()
     {
         var front = new Vector3(0, 0, RZ);
         var back = new Vector3(0, 0, -RZ);

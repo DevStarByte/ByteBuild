@@ -25,15 +25,27 @@ public class Construction
         new("Finishing", 3, 30_000),
     };
 
-    public const double UpfrontShare = 0.3; // share of the price paid when the contract is signed
+    public const double UpfrontShare = 0.2; // share of the price paid when the contract is signed; the rest comes as phases are finished
 
     public string JobName = "Family house", Address = "Linden Street 4", Client = "";
     public int Price = 180_000;
+    public int Value; // the client's budget: what the building is worth on the market, whatever it was won for
     public int Upfront => (int)(Price * UpfrontShare);
+
+    // The client's payment when phase i is finished: the rest of the price, split by what each phase costs to build.
+    public int Installment(int i)
+    {
+        int rest = Price - Upfront;
+        int total = Phases.Sum(p => p.Cost);
+        int before = Phases.Take(i).Sum(p => p.Cost);
+        return i == Phases.Length - 1 ? rest - (int)((long)rest * before / total) : (int)((long)rest * Phases[i].Cost / total);
+    }
     public Quality Quality = Quality.Standard;
-    public int PhaseCost(int i) => (int)(HousePhases[i].Cost * QualityCost[(int)Quality]);
+    public int Type; // index into BuildingType.All
+    public Phase[] Phases = HousePhases; // this job's schedule; bigger buildings take longer
+    public int PhaseCost(int i) => (int)(Phases[i].Cost * QualityCost[(int)Quality]);
     public int CurrentCost => PhaseCost(PhaseIndex);
-    public int TotalCost => System.Linq.Enumerable.Range(0, HousePhases.Length).Sum(PhaseCost);
+    public int TotalCost => System.Linq.Enumerable.Range(0, Phases.Length).Sum(PhaseCost);
 
     public Account Bank = new() { Money = 80_000 }; // shared with the company, so every job pays from one account
 
@@ -44,13 +56,13 @@ public class Construction
     }
 
     public bool Started;
-    public int PhaseIndex; // == HousePhases.Length when the house is done
+    public int PhaseIndex; // == Phases.Length when the building is done
     public double PhaseDays; // days worked in the current phase
     public bool PhasePaid;
     public string Blocked; // why work stopped, or null
 
-    public bool Done => PhaseIndex >= HousePhases.Length;
-    public Phase Current => Done ? null : HousePhases[PhaseIndex];
+    public bool Done => PhaseIndex >= Phases.Length;
+    public Phase Current => Done ? null : Phases[PhaseIndex];
     public double Progress => Done ? 1 : PhaseDays / Current.Days;
 
     public void Accept()
@@ -82,25 +94,27 @@ public class Construction
             days -= step;
             if (PhaseDays >= Current.Days)
             {
+                Money += Installment(PhaseIndex);
                 PhaseIndex++;
                 PhaseDays = 0;
                 PhasePaid = false;
-                if (Done) Money += Price - Upfront;
             }
         }
     }
 
     // Where a house built at normal pace would be after `days` of work, slowed by `pace` (> 1 is slower). For rivals.
-    public static (int phase, float progress) StageAt(double days, double pace)
+    public static (int phase, float progress) StageAt(double days, double pace) => StageAt(days, pace, HousePhases);
+
+    public static (int phase, float progress) StageAt(double days, double pace, Phase[] phases)
     {
-        for (int i = 0; i < HousePhases.Length; i++)
+        for (int i = 0; i < phases.Length; i++)
         {
-            double d = HousePhases[i].Days * pace;
+            double d = phases[i].Days * pace;
             if (days < d) return (i, (float)(days / d));
             days -= d;
         }
 
-        return (HousePhases.Length, 1);
+        return (phases.Length, 1);
     }
 
     public static void SelfCheck()
@@ -109,9 +123,10 @@ public class Construction
         c.Advance(5);
         Trace.Assert(c.PhaseIndex == 0 && c.Money == 80_000, "nothing happens before the contract is signed");
         c.Accept();
-        Trace.Assert(c.Money == 134_000, "upfront payment");
+        Trace.Assert(c.Money == 116_000, "upfront payment");
         c.Advance(0.5);
-        Trace.Assert(c.PhaseIndex == 0 && c.Money == 126_000, "first phase paid once");
+        Trace.Assert(c.PhaseIndex == 0 && c.Money == 108_000, "first phase paid once");
+        Trace.Assert(Enumerable.Range(0, c.Phases.Length).Sum(c.Installment) == c.Price - c.Upfront, "the installments add up to the rest of the price");
         c.Advance(100);
         Trace.Assert(c.Done && c.Money == 80_000 + 180_000 - 128_000, "final profit");
 

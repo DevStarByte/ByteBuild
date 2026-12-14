@@ -53,7 +53,7 @@ public partial class GameMenu : CanvasLayer
 
     void ShowTitle()
     {
-        Board("ByteBuild", 108, $"Become the top builder of {Career.City}: build more houses than any rival, keep a good name, and don't go bankrupt.", "Esc pauses the game.");
+        Board("ByteBuild", 108, $"Become the top builder of {Career.City}: build more value than any rival, keep a good name, and don't go bankrupt.", "Esc pauses the game.");
         _onTitle = true;
         if (Continue != null) Items(("Continue", ContinueGame), ("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
         else Items(("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
@@ -241,7 +241,7 @@ public partial class GameMenu : CanvasLayer
     {
         var job = h.Job;
         int costs = job.TotalCost;
-        double planned = Construction.HousePhases.Sum(p => p.Days);
+        double planned = job.Phases.Sum(p => p.Days);
         int taken = (int)System.Math.Ceiling(h.Days - 0.01); // frame steps overshoot a whole day by a hair
         Board("Handed over", 72, $"{job.JobName} for {job.Client}, {job.Address}", null);
         var builder = new HBoxContainer();

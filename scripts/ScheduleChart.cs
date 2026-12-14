@@ -13,15 +13,16 @@ public partial class ScheduleChart : Control
     public override void _Draw()
     {
         if (Site == null) return;
-        var phases = Construction.HousePhases;
+        var phases = Site.Phases;
         double total = phases.Sum(p => p.Days);
         float left = NameW, width = Size.X - NameW - CostW - Gap;
         float X(double day) => left + (float)(day / total) * width;
 
-        for (int d = 0; d <= total; d++)
+        int step = (int)System.Math.Ceiling(total / 13); // long jobs: a line every few days so the numbers stay readable
+        for (int d = 0; d <= total; d += step)
         {
             DrawLine(new Vector2(X(d), Axis - 4), new Vector2(X(d), Size.Y), new Color(Ui.Rule, 0.7f), 1);
-            if (d < total) DrawString(Ui.Body, new Vector2(X(d), Axis - 8), (d + 1).ToString(), HorizontalAlignment.Center, X(d + 1) - X(d), 12, Ui.Steel);
+            if (d + step <= total + 0.01) DrawString(Ui.Body, new Vector2(X(d), Axis - 8), (d + 1).ToString(), HorizontalAlignment.Center, X(d + step) - X(d), 12, Ui.Steel);
         }
 
         double start = 0, today = Site.Done ? total : 0;

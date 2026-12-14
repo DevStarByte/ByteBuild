@@ -10,7 +10,7 @@ public partial class ConstructionMenu : PanelContainer
     public Career Career;
     public System.Action<int> ShowPlot; // move the camera to a plot
 
-    Label _company, _money, _costs, _day, _rep, _backlog, _offersHead, _noOffers, _crewHead, _rate, _districts;
+    Label _company, _money, _costs, _day, _standing, _rep, _backlog, _offersHead, _noOffers, _crewHead, _rate, _districts;
     Button _newTeam;
     CompanyLogo _logo;
     Control _jobsTab, _crewTab, _decision;
@@ -68,6 +68,7 @@ public partial class ConstructionMenu : PanelContainer
         head.AddChild(left);
         head.AddChild(bank);
         box.AddChild(head);
+        box.AddChild(_standing = Wrapped(15, Ui.Graphite)); // the race: value built by you and each rival
 
         // An event waiting for an answer: game time is stopped until one is picked.
         var decision = new PanelContainer();
@@ -118,7 +119,7 @@ public partial class ConstructionMenu : PanelContainer
         _offers.AddThemeConstantOverride("separation", 8);
         var terms = Wrapped(13, Ui.Steel);
         terms.Text = "Rivals bid too; the best bid wins when the tender closes. Your reputation counts like a discount. "
-                     + $"You get {Construction.UpfrontShare:P0} when you win, the rest at handover. Late costs {Career.LatePenalty:P0} of the price a day.";
+                     + $"You get {Construction.UpfrontShare:P0} when you win and the rest as each phase is finished. Late costs {Career.LatePenalty:P0} of the price a day.";
         jobs.AddChild(terms);
         tabs.AddChild(_jobsTab = jobs);
 
@@ -142,7 +143,7 @@ public partial class ConstructionMenu : PanelContainer
         _newTeam.Pressed += () => Career.AddTeam();
         crew.AddChild(_newTeam);
         var teamNote = Wrapped(13, Ui.Steel);
-        teamNote.Text = $"Each team runs its own site with its own machines and builds one house at a time. Up to {Career.MaxTeams} teams.";
+        teamNote.Text = $"Each team runs its own site with its own machines and builds one building at a time. Up to {Career.MaxTeams} teams.";
         crew.AddChild(teamNote);
         var marketNote = Wrapped(13, Ui.Steel);
         marketNote.Text = $"New people every three days. Up to {Career.MaxStaff} on the crew. Letting someone go costs three days' wages.";
@@ -175,7 +176,8 @@ public partial class ConstructionMenu : PanelContainer
         _money.LabelSettings.FontColor = Career.Money < 0 ? Ui.Orange : Ui.Graphite;
         _rep.Text = $"Reputation {Career.Reputation}";
         _costs.Text = Career.Sandbox ? "Sandbox" : $"Wages ${Career.DailyWages:N0} a day";
-        _day.Text = $"Day {(int)Career.Day + 1} · houses: you {Career.Built}, " + string.Join(", ", Career.RivalHouses.Select(r => $"{r.Key.Split(' ')[0]} {r.Value}"));
+        _day.Text = $"Day {(int)Career.Day + 1}";
+        _standing.Text = $"Value built: you {Career.Short(Career.BuiltValue)} · " + string.Join(" · ", Career.RivalValue.Select(r => $"{r.Key.Split(' ')[0]} {Career.Short(r.Value)}"));
         _overtime[Career.Overtime ? 1 : 0].ButtonPressed = true;
 
         var next = Enumerable.Range(0, Career.Districts.Length).FirstOrDefault(d => !Career.Open[d]);
@@ -183,7 +185,7 @@ public partial class ConstructionMenu : PanelContainer
         if (next > 0)
         {
             var d = Career.Districts[next];
-            _districts.Text = $"Next district: {d.Name}, clients pay about {d.Budget - 1:P0} more. Opens at {d.OpensAtBuilt} houses built "
+            _districts.Text = $"Next district: {d.Name}, clients pay about {d.Budget - 1:P0} more. Opens at {d.OpensAtBuilt} buildings built "
                               + $"(you have {Career.Built}) and reputation {d.OpensAtRep} (you have {Career.Reputation}).";
         }
 
@@ -279,7 +281,7 @@ public partial class ConstructionMenu : PanelContainer
         top.AddChild(who);
         top.AddChild(Ui.Text($"budget ${o.Budget:N0}", Ui.Display, 22, Ui.Graphite));
         col.AddChild(top);
-        col.AddChild(Ui.Text($"Family house, {Career.Address(o.Plot)}. Build in {o.Days} days.", Ui.Body, 15, Ui.Steel));
+        col.AddChild(Ui.Text($"{BuildingType.All[o.Type].Name}, {Career.Address(o.Plot)}. Build in {o.Days} days.", Ui.Body, 15, Ui.Steel));
 
         var bid = Career.BidFor(o.Plot);
         var estimate = Wrapped(14, Ui.Steel);

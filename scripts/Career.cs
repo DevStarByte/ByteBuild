@@ -7,14 +7,15 @@ using System.Linq;
 public enum PlotOwner { Empty, Old, Player, Rival }
 
 // A street of plots. Richer districts pay more but open only once the company has proved itself.
-public record District(string Name, float Z, float[] Xs, int[] Old, double Budget, int OpensAtBuilt, int OpensAtRep);
+// Types lists the building types clients there ask for (repeats make a type more common).
+public record District(string Name, float Z, float[] Xs, int[] Old, double Budget, int OpensAtBuilt, int OpensAtRep, int[] Types);
 
 public class Plot
 {
     public float X, Z;
-    public int District, Number;
+    public int District, Number, Type; // Type: what stands or is being built here (BuildingType.All)
     public PlotOwner Owner;
-    public bool Complete;           // a finished house stands here
+    public bool Complete;           // a finished building stands here
     public double RivalStart = -1;  // day a rival started building
     public string Rival;
 }
@@ -32,7 +33,7 @@ public class Employee
     public double Output => (0.6 + 0.15 * Skill) * (Mood < 30 ? 0.7 : 1); // a skill-3 worker in a fair mood = 1.05
 }
 
-public record Offer(int Plot, string Client, int Budget, int Days, double Closes); // a tender: bids close on `Closes`
+public record Offer(int Plot, string Client, int Budget, int Days, double Closes, int Type = 0); // a tender: bids close on `Closes`
 public record Bid(Offer Offer, int Price, Quality Quality);
 public record Contract(Construction Job, int Plot, double Due);                       // won, waiting for the crew
 public record Handover(Construction Job, double Days, int DaysLate, int Penalty, int Reputation, int Bonus);
@@ -63,9 +64,9 @@ public class Career
     public const string City = "Millbrook";
     public static readonly District[] Districts =
     {
-        new("Linden Street", 0, new float[] { -60, -40, -20, 0, 20, 40, 60 }, new[] { 1, 5 }, 1.0, 0, 0),
-        new("Oak Avenue", -70, new float[] { -60, -40, -20, 0, 20, 40, 60 }, new[] { 3 }, 1.3, 2, 55),
-        new("Harbor Heights", -140, new float[] { -50, -30, -10, 10, 30, 50 }, new[] { 0, 5 }, 1.65, 5, 65),
+        new("Linden Street", 0, new float[] { -60, -40, -20, 0, 20, 40, 60 }, new[] { 1, 5 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1 }),
+        new("Oak Avenue", -70, new float[] { -60, -40, -20, 0, 20, 40, 60 }, new[] { 3 }, 1.3, 2, 55, new[] { 0, 0, 1, 2, 3 }),
+        new("Harbor Heights", -140, new float[] { -50, -30, -10, 10, 30, 50 }, new[] { 0, 5 }, 1.65, 5, 65, new[] { 0, 2, 3, 4, 4 }),
     };
     public static readonly double[] BidSteps = { 0.9, 1.0, 1.1, 1.2 }; // share of the client's budget
     public static readonly string[] Rivals = { "Ironclad Construction", "Hartley & Sons" };
@@ -86,6 +87,8 @@ public class Career
     public readonly List<Site> Sites = new() { new Site() };
     public readonly List<Contract> Backlog = new();
     public int Built;
+    public long BuiltValue;  // sum of the prices of everything you handed over: the race is about value, not count
+    public readonly Dictionary<string, long> RivalValue = Rivals.ToDictionary(r => r, _ => 0L);
     public readonly Dictionary<string, int> RivalHouses = Rivals.ToDictionary(r => r, _ => 0);
     public readonly bool[] Open = new bool[Districts.Length];
     public bool Bankrupt, Finished;
@@ -101,7 +104,9 @@ public class Career
     public string Address(int plot) => $"{Districts[Plots[plot].District].Name} {Plots[plot].Number}";
     public int RivalBuilt => RivalHouses.Values.Sum();
     public int BestRival => RivalHouses.Values.Max();
-    public bool Won => Built > BestRival && Reputation >= WinReputation; // more houses than any single rival, and a good name
+    public long BestRivalValue => RivalValue.Values.Max();
+    public bool Won => BuiltValue > BestRivalValue && Reputation >= WinReputation; // built more value than any single rival, and a good name
+    public static string Short(long v) => v >= 1_000_000 ? $"${v / 1e6:0.0#}M" : $"${v / 1000:N0}k";
     public const int WinReputation = 50;
     public int Commitments => Sites.Count(s => s.Job != null) + Backlog.Count + Bids.Count;
     public bool CanBid => Commitments < Sites.Count + MaxBacklog;
@@ -110,7 +115,6 @@ public class Career
     public IEnumerable<Employee> TeamOf(int team) => Staff.Where(e => e.Team == team);
     public double WorkRate(Site s) => TeamOf(s.Team).Where(e => e.Present(Day)).Sum(e => e.Output) / 4 * (Overtime ? OvertimeSpeed : 1);
     public Bid BidFor(int plot) => Bids.FirstOrDefault(b => b.Offer.Plot == plot);
-    public static readonly double PlannedDays = Construction.HousePhases.Sum(p => p.Days);
 
     public Career(int seed)
     {
@@ -168,16 +172,17 @@ public class Career
             if (closed.Count > 0)
             {
                 int plot = closed[_rng.Next(closed.Count)];
-                GiveToRival(plot, Rivals[_rng.Next(Rivals.Length)]);
+                GiveToRival(plot, Rivals[_rng.Next(Rivals.Length)], PickType(plot));
                 Post($"{Plots[plot].Rival} builds in {Districts[Plots[plot].District].Name}", $"{Address(plot)}. Open that district to compete there.");
             }
-            _nextRivalGrab = Day + 5 + _rng.NextDouble() * 3;
+            _nextRivalGrab = Day + 6 + _rng.NextDouble() * 4;
         }
         foreach (var p in Plots.Where(p => p.Owner == PlotOwner.Rival && !p.Complete))
-            if (Construction.StageAt(Day - p.RivalStart, RivalPace).phase >= Construction.HousePhases.Length)
+            if (Construction.StageAt(Day - p.RivalStart, RivalPace, BuildingType.All[p.Type].Phases).phase >= Construction.HousePhases.Length)
             {
                 p.Complete = true;
                 RivalHouses[p.Rival]++;
+                RivalValue[p.Rival] += (long)(BuildingType.All[p.Type].Budget * Districts[p.District].Budget);
             }
 
         foreach (var site in Sites)
@@ -194,7 +199,7 @@ public class Career
         if (Sites.All(s => s.Job == null) && Bids.Count == 0 && Plots.All(p => p.Complete))
         {
             Finished = true;
-            Post($"{City} is built up", $"You built {Built}, the best rival {BestRival}.");
+            Post($"{City} is built up", $"You built {Short(BuiltValue)}, the best rival {Short(BestRivalValue)}.");
         }
     }
 
@@ -220,7 +225,7 @@ public class Career
 
     // ---------- tenders ----------
 
-    // A client in a district open to you puts a house out to tender.
+    // A client in a district open to you puts a building out to tender.
     void NewOffer()
     {
         var free = Enumerable.Range(0, Plots.Length)
@@ -228,11 +233,13 @@ public class Career
         if (free.Count == 0 || Offers.Count >= MaxOffers) return;
         int plot = free[_rng.Next(free.Count)];
         var district = Districts[Plots[plot].District];
-        int budget = (int)((165_000 + _rng.Next(40_000)) * district.Budget) / 1000 * 1000;
-        int days = 13 + _rng.Next(22);
-        var o = new Offer(plot, Clients[_rng.Next(Clients.Length)], budget, days, Day + 3 + _rng.NextDouble() * 3);
+        int type = PickType(plot);
+        var kind = BuildingType.All[type];
+        int budget = (int)(kind.Budget * (0.9 + _rng.NextDouble() * 0.2) * district.Budget) / 1000 * 1000;
+        int days = (int)System.Math.Round(kind.PlannedDays + 1 + _rng.Next((int)(kind.PlannedDays * 1.8))); // from tight to roomy
+        var o = new Offer(plot, Clients[_rng.Next(Clients.Length)], budget, days, Day + 3 + _rng.NextDouble() * 3, type);
         Offers.Add(o);
-        Post("New tender", $"{o.Client}, {Address(plot)}: budget ${budget:N0}");
+        Post("New tender", $"{kind.Name} for {o.Client}, {Address(plot)}: budget ${budget:N0}");
     }
 
     public bool PlaceBid(Offer o, double share, Quality quality)
@@ -265,15 +272,22 @@ public class Career
             Win(bid);
             return;
         }
-        GiveToRival(o.Plot, rival);
+        GiveToRival(o.Plot, rival, o.Type);
         Post(bid != null ? $"Lost {Address(o.Plot)}" : $"{rival} took {Address(o.Plot)}",
             bid != null ? $"{rival} won with ${rivalBid:N0}. You bid ${bid.Price:N0}." : $"{o.Client} went with a rival.", bid != null);
     }
 
     public void ForceWin(Offer o) => Win(new Bid(o, o.Budget, Quality.Standard)); // dev screenshots only
 
-    void GiveToRival(int plot, string rival)
+    int PickType(int plot)
     {
+        var types = Districts[Plots[plot].District].Types;
+        return types[_rng.Next(types.Length)];
+    }
+
+    void GiveToRival(int plot, string rival, int type)
+    {
+        Plots[plot].Type = type;
         Plots[plot].Owner = PlotOwner.Rival;
         Plots[plot].RivalStart = Day;
         Plots[plot].Rival = rival;
@@ -283,7 +297,9 @@ public class Career
     {
         var o = b.Offer;
         Plots[o.Plot].Owner = PlotOwner.Player;
-        var job = new Construction { Bank = Bank, Price = b.Price, Client = o.Client, Address = Address(o.Plot), Quality = b.Quality };
+        var kind = BuildingType.All[o.Type];
+        Plots[o.Plot].Type = o.Type;
+        var job = new Construction { Bank = Bank, Price = b.Price, Client = o.Client, Address = Address(o.Plot), Quality = b.Quality, Type = o.Type, Phases = kind.Phases, JobName = kind.Name, Value = o.Budget };
         job.Accept();
         var contract = new Contract(job, o.Plot, System.Math.Ceiling(Day + o.Days)); // due at the end of that day
         var free = Sites.FirstOrDefault(s => s.Job == null);
@@ -410,7 +426,7 @@ public class Career
         foreach (var e in Staff) e.Mood = System.Math.Clamp(e.Mood + amount, 0, 100);
     }
 
-    // The client's inspection when the house is done. Cheap materials and a weak crew find more defects.
+    // The client's inspection when the building is done. Cheap materials and a weak crew find more defects.
     void Inspect(Site site)
     {
         var job = site.Job;
@@ -428,7 +444,7 @@ public class Career
     {
         var job = s.Job;
         string who = Sites.Count > 1 ? $" ({s.Name})" : "";
-        for (; s.SeenPhase < job.PhaseIndex; s.SeenPhase++) { Post($"{Construction.HousePhases[s.SeenPhase].Name} finished{who}"); s.SeenPaid = false; }
+        for (; s.SeenPhase < job.PhaseIndex; s.SeenPhase++) { Post($"{job.Phases[s.SeenPhase].Name} finished{who}", $"+${job.Installment(s.SeenPhase):N0} from {job.Client}"); s.SeenPaid = false; }
         if (!job.Done && job.PhasePaid && !s.SeenPaid) { s.SeenPaid = true; Post($"{job.Current.Name} started{who}", $"${job.CurrentCost:N0} paid"); }
         if (job.Blocked != s.SeenBlocked)
         {
@@ -448,8 +464,9 @@ public class Career
         Reputation = System.Math.Clamp(Reputation + rep, 0, 100);
         Plots[site.Plot].Complete = true;
         Built++;
+        BuiltValue += job.Value > 0 ? job.Value : job.Price;
         Handovers.Enqueue(new Handover(job, Day - site.Signed, late, penalty, rep, bonus));
-        Post("House handed over", late == 0 ? $"${job.Price - job.Upfront + bonus:N0} received, on time" : $"{late} {(late == 1 ? "day" : "days")} late: −${penalty:N0}", late > 0);
+        Post($"{job.JobName} handed over", late == 0 ? $"${job.Installment(job.Phases.Length - 1) + bonus:N0} final payment, on time" : $"{late} {(late == 1 ? "day" : "days")} late: −${penalty:N0}", late > 0);
         site.Job = null;
         site.Plot = -1;
         if (Backlog.Count > 0)
@@ -469,11 +486,12 @@ public class Career
     public double FreeOn()
     {
         var free = Sites.Select(s => s.Job == null ? Day
-            : Day + (Construction.HousePhases.Skip(s.Job.PhaseIndex).Sum(p => p.Days) - s.Job.PhaseDays) / Rate(s)).ToList();
-        for (int i = 0; i < Backlog.Count + Bids.Count; i++)
+            : Day + (s.Job.Phases.Skip(s.Job.PhaseIndex).Sum(p => p.Days) - s.Job.PhaseDays) / Rate(s)).ToList();
+        var waiting = Backlog.Select(c => c.Job.Phases.Sum(p => p.Days)).Concat(Bids.Select(b => BuildingType.All[b.Offer.Type].PlannedDays));
+        foreach (var days in waiting)
         {
             int k = free.IndexOf(free.Min());
-            free[k] += PlannedDays / Rate(Sites[k]);
+            free[k] += days / Rate(Sites[k]);
         }
         return free.Min();
     }
@@ -485,6 +503,7 @@ public class Career
         Day = Day, NextOffer = _nextOffer, NextRivalGrab = _nextRivalGrab, DayDone = _dayDone,
         Money = Bank.Money, Credit = Bank.Credit, Reputation = Reputation, Built = Built, Sandbox = Sandbox, Overtime = Overtime,
         RivalHouses = new Dictionary<string, int>(RivalHouses), Open = (bool[])Open.Clone(),
+        BuiltValue = BuiltValue, RivalValue = new Dictionary<string, long>(RivalValue),
         Plots = Plots.ToList(), Offers = Offers.ToList(), Staff = Staff.ToList(), Market = Market.ToList(),
         Bids = Bids.Select(b => new SaveGame.BidData(b.Offer.Plot, b.Price, b.Quality)).ToList(),
         Sites = Sites.Select(s => new SaveGame.SiteData(s.Team, SaveGame.Pack(s.Job), s.Plot, s.Due, s.Signed, s.StallUntil, s.HandoverAt, s.Inspected)).ToList(),
@@ -506,6 +525,8 @@ public class Career
         c.Sandbox = g.Sandbox;
         c.Overtime = g.Overtime;
         foreach (var (k, v) in g.RivalHouses) c.RivalHouses[k] = v;
+        c.BuiltValue = g.BuiltValue;
+        if (g.RivalValue != null) foreach (var (k, v) in g.RivalValue) c.RivalValue[k] = v;
         for (int i = 0; i < c.Open.Length && i < g.Open.Length; i++) c.Open[i] = g.Open[i];
         for (int i = 0; i < c.Plots.Length && i < g.Plots.Count; i++) c.Plots[i] = g.Plots[i];
         c.Offers.Clear();
@@ -548,7 +569,7 @@ public class Career
                     for (int k = 0; k < c.Staff.Count; k++) c.Assign(c.Staff[k], k % c.Sites.Count);
                 if (careful && c.Staff.Count < (grow ? 5 : 6) * c.Sites.Count && c.Money > 40_000 && c.Market.OrderByDescending(e => e.Skill).FirstOrDefault(e => e.Skill >= 3) is { } good) c.Hire(good);
                 foreach (var o in c.Offers.ToList())
-                    if (!careful || c.FreeOn() + PlannedDays + 1 <= c.Day + o.Days) c.PlaceBid(o, share, quality);
+                    if (!careful || c.FreeOn() + BuildingType.All[o.Type].PlannedDays + 1 <= c.Day + o.Days) c.PlaceBid(o, share, quality);
                 c.Tick(0.01, _ => true);
                 while (c.Handovers.TryDequeue(out var h)) { handovers++; if (h.DaysLate > 0) late++; }
             }
@@ -618,10 +639,11 @@ public class Career
         Trace.Assert(!sandbox.Bankrupt && sandbox.Money == 1_000_000, "sandbox has no wages");
         for (int i = 0; i < 1000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
         Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 15, "the city finishes once every plot is built");
+        Trace.Assert(sandbox.RivalValue.Values.Sum() > 15 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
 
         var rising = new Career(6) { Built = 2, Reputation = 55 };
         rising.Tick(0.01, _ => true);
-        Trace.Assert(rising.Open[1] && !rising.Open[2], "Oak Avenue opens at two houses and reputation 55");
+        Trace.Assert(rising.Open[1] && !rising.Open[2], "Oak Avenue opens at two buildings and reputation 55");
 
         var two = new Career(7);
         int wages = two.DailyWages;
@@ -631,6 +653,6 @@ public class Career
         Trace.Assert(two.CanBid && two.WorkRate(two.Sites[1]) > 0 && two.WorkRate(two.Sites[0]) < 0.975, "each team works at its own members' pace");
         foreach (var x in two.Offers.ToList()) two.PlaceBid(x, 0.9, Quality.Standard);
         Run(two, 7);
-        Trace.Assert(two.Sites.Count(s => s.Job != null) == 2, "two teams build two houses at once");
+        Trace.Assert(two.Sites.Count(s => s.Job != null) == 2, "two teams build two buildings at once");
     }
 }

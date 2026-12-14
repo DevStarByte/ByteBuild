@@ -142,7 +142,7 @@ public partial class Main : Node3D
                 if (endedAt < 0) endedAt = Time.GetTicksMsec();
                 if (Time.GetTicksMsec() - endedAt < 1500) return; // let the end board draw
                 GetViewport().GetTexture().GetImage().SavePng($"{folder}/end.png");
-                GD.Print($"END day {c.Day:0} built {c.Built} rivals {string.Join(",", c.RivalHouses.Values)} rep {c.Reputation} money {c.Money} teams {c.Sites.Count} bankrupt {c.Bankrupt} won {c.Won}");
+                GD.Print($"END day {c.Day:0} built {c.Built} worth {Career.Short(c.BuiltValue)} rivals {string.Join(",", c.RivalValue.Values.Select(Career.Short))} rep {c.Reputation} money {c.Money} teams {c.Sites.Count} bankrupt {c.Bankrupt} won {c.Won}");
                 GetTree().Quit();
                 return;
             }
@@ -152,12 +152,12 @@ public partial class Main : Node3D
                 for (int k = 0; k < c.Staff.Count; k++) c.Assign(c.Staff[k], k % c.Sites.Count);
             if (c.Staff.Count < 5 * c.Sites.Count && c.Money > 40_000 && c.Market.OrderByDescending(e => e.Skill).FirstOrDefault(e => e.Skill >= 3) is { } good) c.Hire(good);
             foreach (var o in c.Offers.ToList())
-                if (c.FreeOn() + Career.PlannedDays + 1 <= c.Day + o.Days) c.PlaceBid(o, 0.9, Quality.Standard);
+                if (c.FreeOn() + BuildingType.All[o.Type].PlannedDays + 1 <= c.Day + o.Days) c.PlaceBid(o, 0.9, Quality.Standard);
             if (c.Day >= (shots + 1) * 40)
             {
                 shots++;
                 GetViewport().GetTexture().GetImage().SavePng($"{folder}/day{shots * 40}.png");
-                GD.Print($"day {c.Day:0} built {c.Built} rivals {string.Join(",", c.RivalHouses.Values)} rep {c.Reputation} money {c.Money} teams {c.Sites.Count} staff {c.Staff.Count} open {string.Join("", c.Open.Select(x => x ? 1 : 0))}");
+                GD.Print($"day {c.Day:0} built {c.Built} worth {Career.Short(c.BuiltValue)} rivals {string.Join(",", c.RivalValue.Values.Select(Career.Short))} rep {c.Reputation} money {c.Money} teams {c.Sites.Count} staff {c.Staff.Count} open {string.Join("", c.Open.Select(x => x ? 1 : 0))}");
             }
         };
     }
@@ -167,7 +167,7 @@ public partial class Main : Node3D
         var jobs = _career.Sites.Where(s => s.Job != null).Select(s => $"{s.Job.Address}: {(s.Job.Done ? "done" : $"{s.Job.Current.Name} {s.Job.Progress:P0}")}").ToList();
         return $"Day {(int)_career.Day + 1}, ${_career.Money:N0} in the bank, reputation {_career.Reputation}. "
                + (jobs.Count == 0 ? "No job on site." : string.Join("; ", jobs) + ".")
-               + $" You built {_career.Built} houses; the best rival {_career.BestRival}.";
+               + $" You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}; the best rival {Career.Short(_career.BestRivalValue)}.";
     }
 
     void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + 4);
@@ -180,7 +180,7 @@ public partial class Main : Node3D
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             if (a[0] == "pause") _gameMenu.ShowPause();
-            if (a[0] == "end") _gameMenu.ShowEnd($"Top builder of {Career.City}", "Millbrook is built up on day 54. You built 8 houses; Ironclad Construction 5, Hartley & Sons 2.");
+            if (a[0] == "end") _gameMenu.ShowEnd($"Top builder of {Career.City}", "Millbrook is built up on day 54. You built 8 buildings; Ironclad Construction 5, Hartley & Sons 2.");
             if (a[0] == "menu" && a.Contains("press")) // dev: press the focused title item (Continue when a save exists)
             {
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -222,7 +222,8 @@ public partial class Main : Node3D
             return;
         }
 
-        _career.ForceWin(new Offer(3, "The Novak family", 190_000, 14, 99));
+        int.TryParse(System.Environment.GetEnvironmentVariable("BYTEBUILD_TYPE"), out var devType); // dev: which building type
+        _career.ForceWin(new Offer(3, "The Novak family", 190_000, 40, 99, devType));
         var site = _career.Sites[0].Job;
         site.PhaseIndex = int.Parse(a[0]);
         if (!site.Done) site.PhaseDays = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture) * site.Current.Days;
@@ -230,6 +231,7 @@ public partial class Main : Node3D
         House.ShowRoofs = !a.Contains("noroof");
         if (a.Contains("roofclose")) { _camera.Position = new Vector3(20, 4, 0); _camera.Distance = 16; }
         else if (a.Contains("crewclose")) { _camera.Position = new Vector3(7, 1, 3); _camera.Distance = 9; }
+        else if (a.Contains("wide")) { _camera.Position = new Vector3(0, 2, 3); _camera.Distance = 32; }
         else if (a.Contains("close")) { _camera.Position = new Vector3(-2, 0, 9); _camera.Distance = 14; }
         float wait2 = a.Length > 3 && float.TryParse(a[3], System.Globalization.CultureInfo.InvariantCulture, out var w) ? w : 1.5f;
         await ToSignal(GetTree().CreateTimer(wait2), SceneTreeTimer.SignalName.Timeout);
@@ -264,7 +266,7 @@ public partial class Main : Node3D
             _ended = true;
             DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(SaveFile)); // a finished game can't be continued
             _gameMenu.ShowEnd("Bankrupt", $"Day {(int)_career.Day + 1}. The crew's wages took the account past the ${_career.Bank.Credit:N0} the bank would lend. "
-                                          + $"You built {_career.Built} houses in {Career.City}.");
+                                          + $"You built {_career.Built} buildings in {Career.City}.");
         }
         else if (!_ended && _career.Finished)
         {
@@ -272,9 +274,9 @@ public partial class Main : Node3D
             DirAccess.RemoveAbsolute(ProjectSettings.GlobalizePath(SaveFile)); // a finished game can't be continued
             bool won = _career.Won;
             _gameMenu.ShowEnd(won ? $"Top builder of {Career.City}" : "Outbuilt",
-                $"{Career.City} is built up on day {(int)_career.Day + 1}. You built {_career.Built} houses; "
-                + string.Join(", ", _career.RivalHouses.Select(r => $"{r.Key} {r.Value}")) + ". "
-                + (_career.Built > _career.BestRival && !won ? $"But your reputation is below {Career.WinReputation}: too many late handovers. " : "")
+                $"{Career.City} is built up on day {(int)_career.Day + 1}. You built {_career.Built} buildings worth {Career.Short(_career.BuiltValue)}; "
+                + string.Join(", ", _career.RivalHouses.Select(r => $"{r.Key} {r.Value} ({Career.Short(_career.RivalValue[r.Key])})")) + ". "
+                + (_career.BuiltValue > _career.BestRivalValue && !won ? $"But your reputation is below {Career.WinReputation}: too many late handovers. " : "")
                 + $"Bank: ${_career.Money:N0}, reputation {_career.Reputation}.");
         }
     }
@@ -292,9 +294,16 @@ public partial class Main : Node3D
             var plot = _career.Plots[i];
             var job = _career.Sites.FirstOrDefault(s => s.Plot == i)?.Job;
             var (phase, p) = plot.Complete ? (Construction.HousePhases.Length, 1f)
-                : plot.Owner == PlotOwner.Rival ? Construction.StageAt(_career.Day - plot.RivalStart, Career.RivalPace)
+                : plot.Owner == PlotOwner.Rival ? Construction.StageAt(_career.Day - plot.RivalStart, Career.RivalPace, BuildingType.All[plot.Type].Phases)
                 : job != null ? (job.PhaseIndex, (float)job.Progress)
                 : (0, 0f);
+            if (_houses[i].Type != BuildingType.All[plot.Type]) // the plot's building type is known once it is tendered or taken
+            {
+                var old = _houses[i];
+                _houses[i] = new House { Position = old.Position, PlasterColor = old.PlasterColor, RoofColor = old.RoofColor, Seed = old.Seed, Type = BuildingType.All[plot.Type] };
+                AddChild(_houses[i]);
+                old.QueueFree();
+            }
             _houses[i].ShowStage(phase, p);
 
             var offer = _career.Offers.FirstOrDefault(o => o.Plot == i);
@@ -313,7 +322,7 @@ public partial class Main : Node3D
         {
             var district = Career.Districts[d];
             _districtSigns[d].Text = _career.Open[d] ? district.Name
-                : $"{district.Name}\nOpens at {district.OpensAtBuilt} houses built and reputation {district.OpensAtRep}";
+                : $"{district.Name}\nOpens at {district.OpensAtBuilt} buildings built and reputation {district.OpensAtRep}";
             _districtSigns[d].Modulate = _career.Open[d] ? Colors.White : new Color(1, 1, 1, 0.6f);
         }
     }
@@ -404,7 +413,7 @@ public partial class Main : Node3D
 
             var label = new Label3D
             {
-                Position = new Vector3(plot.X, 7.5f, plot.Z + 2), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
+                Position = new Vector3(plot.X, 12f, plot.Z + 2), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
                 FontSize = 96, PixelSize = 0.012f, OutlineSize = 18, OutlineModulate = new Color(0, 0, 0, 0.55f), NoDepthTest = true,
             };
             AddChild(label);
