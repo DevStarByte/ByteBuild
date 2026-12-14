@@ -12,14 +12,20 @@ public partial class Main : Node3D
     readonly List<House> _neighbours = new();
     House _house;
     Node3D _excavator, _excavatorUpper, _boom;
-    double _day, _time;
+    double _day, _time, _signedDay = -1;
+    bool _handedOver;
+    CanvasLayer _hud;
     ConstructionMenu _menu;
+    SpeedBar _speed;
+    Notices _notices;
+    GameMenu _gameMenu;
 
     public override void _Ready()
     {
         if (OS.GetCmdlineUserArgs().Contains("--selftest"))
         {
             Construction.SelfCheck();
+            Company.SelfCheck();
             GD.Print("selftest OK");
             GetTree().Quit();
             return;
@@ -32,20 +38,22 @@ public partial class Main : Node3D
         _house = new House { Seed = 99 };
         AddChild(_house);
         BuildExcavator(new Vector3(-2, 0, 7.6f));
-        var layer = new CanvasLayer();
-        AddChild(layer);
-        layer.AddChild(_menu = new ConstructionMenu { Site = _site });
+        AddChild(_hud = new CanvasLayer());
+        _hud.AddChild(_menu = new ConstructionMenu { Site = _site });
+        _hud.AddChild(_speed = new SpeedBar());
+        _hud.AddChild(_notices = new Notices { Site = _site });
         AddChild(new StrategyCamera { Position = new Vector3(0, 0, 4) });
 
         // Dev only: BYTEBUILD_SHOT="<phase> <progress> <file.png> [noroof]" renders that stage to a PNG and quits;
-        // BYTEBUILD_SHOT="menu <file.png>" renders the title screen.
+        // BYTEBUILD_SHOT="<menu|company|pause|settings|summary> <file.png>" renders that board.
         var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
-        if (shot == null || shot[0] == "menu")
+        if (shot == null) Settings.Load(); // dev shots keep default settings so they stay comparable
+        if (shot == null || Boards.Contains(shot[0]))
         {
-            _menu.Visible = false;
-            AddChild(new GameMenu
+            _hud.Visible = false;
+            AddChild(_gameMenu = new GameMenu
             {
-                Started = () => _menu.Visible = true,
+                Started = () => _hud.Visible = true,
                 Summary = () => $"Paused on day {(int)_day + 1} with ${_site.Money:N0} in the bank. "
                     + (!_site.Started ? "No contract signed yet." : _site.Done ? "The house is handed over." : $"{_site.Current.Name} is {_site.Progress:P0} done."),
             });
@@ -53,10 +61,17 @@ public partial class Main : Node3D
         if (shot != null) TakeShot(shot);
     }
 
+    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary" };
+
     async void TakeShot(string[] a)
     {
-        if (a[0] == "menu")
+        if (Boards.Contains(a[0]))
         {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (a[0] == "pause") _gameMenu.ShowPause();
+            if (a[0] == "company") _gameMenu.ShowCompany();
+            if (a[0] == "settings") _gameMenu.ShowSettings(_gameMenu.ShowPause);
+            if (a[0] == "summary") { _site.Accept(); _site.Advance(100); _gameMenu.ShowSummary(13.4); }
             for (int i = 0; i < 90; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             GetViewport().GetTexture().GetImage().SavePng(a[1]);
             GetTree().Quit();
@@ -76,7 +91,7 @@ public partial class Main : Node3D
     public override void _Process(double delta)
     {
         if (_menu == null) return;
-        double days = delta / _daySeconds;
+        double days = delta * _speed.Speed / _daySeconds;
         _day += days;
         _time += delta;
         _site.Advance(days);
@@ -90,6 +105,14 @@ public partial class Main : Node3D
             _boom.Rotation = new Vector3(0, 0, -0.2f + Mathf.Sin((float)_time * 1.2f) * 0.25f);
         }
         _menu.Refresh(_day);
+        _notices.Watch();
+
+        if (_site.Started && _signedDay < 0) _signedDay = _day;
+        if (_site.Done && !_handedOver && _gameMenu != null)
+        {
+            _handedOver = true;
+            _gameMenu.ShowSummary(_day - _signedDay);
+        }
     }
 
     public override void _UnhandledInput(InputEvent e)

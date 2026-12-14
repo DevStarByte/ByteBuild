@@ -14,6 +14,7 @@ public class Construction
         new("Finishing", 3, 30_000),
     };
 
+    public const string JobName = "Family house", Address = "Linden Street 4";
     public const int ContractPrice = 180_000;
     public const double Upfront = 0.3; // share of the price paid when the contract is signed
 

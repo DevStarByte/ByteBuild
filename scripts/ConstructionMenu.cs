@@ -5,7 +5,8 @@ public partial class ConstructionMenu : PanelContainer
 {
     public Construction Site;
 
-    Label _money, _day, _status, _blocked;
+    Label _company, _money, _day, _status, _blocked;
+    CompanyLogo _logo;
     Control _offer;
     ScheduleChart _chart;
 
@@ -19,11 +20,18 @@ public partial class ConstructionMenu : PanelContainer
         box.AddThemeConstantOverride("separation", 14);
         AddChild(box);
 
+        var builder = new HBoxContainer();
+        builder.AddThemeConstantOverride("separation", 10);
+        builder.AddChild(_logo = new CompanyLogo { Company = Settings.Company, CustomMinimumSize = new Vector2(28, 28) });
+        builder.AddChild(_company = Ui.Text("", Ui.BodyMedium, 15, Ui.Graphite));
+        _company.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        box.AddChild(builder);
+
         var head = new HBoxContainer();
         var job = new VBoxContainer();
         job.AddThemeConstantOverride("separation", -2);
-        job.AddChild(Ui.Text("Family house", Ui.Display, 32, Ui.Graphite));
-        job.AddChild(Ui.Text("Linden Street 4", Ui.Body, 15, Ui.Steel));
+        job.AddChild(Ui.Text(Construction.JobName, Ui.Display, 32, Ui.Graphite));
+        job.AddChild(Ui.Text(Construction.Address, Ui.Body, 15, Ui.Steel));
         job.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         var bank = new VBoxContainer();
         bank.AddThemeConstantOverride("separation", -2);
@@ -62,6 +70,8 @@ public partial class ConstructionMenu : PanelContainer
 
     public void Refresh(double day)
     {
+        _company.Text = Settings.Company.Name;
+        _logo.QueueRedraw();
         _money.Text = $"${Site.Money:N0}";
         _day.Text = $"Day {(int)day + 1}";
         _offer.Visible = !Site.Started;

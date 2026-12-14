@@ -56,6 +56,62 @@ public static class Ui
         foreach (var c in new[] { "font_color", "font_hover_color", "font_focus_color", "font_hover_pressed_color" })
             t.SetColor(c, "MenuItem", Graphite);
         t.SetColor("font_pressed_color", "MenuItem", Orange);
+        t.SetStylebox("disabled", "MenuItem", plain);
+        t.SetColor("font_disabled_color", "MenuItem", Rule);
+
+        // Text field: a pale strip with a graphite underline that turns orange while typing.
+        var field = Box(new Color("F7F8F5"), 12, 8);
+        field.BorderWidthBottom = 2;
+        field.BorderColor = Graphite;
+        var typing = (StyleBoxFlat)field.Duplicate();
+        typing.BorderColor = Orange;
+        t.SetStylebox("normal", "LineEdit", field);
+        t.SetStylebox("focus", "LineEdit", typing);
+        t.SetFont("font", "LineEdit", BodyMedium);
+        t.SetFontSize("font_size", "LineEdit", 22);
+        t.SetColor("font_color", "LineEdit", Graphite);
+        t.SetColor("font_placeholder_color", "LineEdit", Steel);
+        t.SetColor("caret_color", "LineEdit", Graphite);
+        t.SetColor("selection_color", "LineEdit", new Color(Orange, 0.35f));
+
+        // Segment: one of a row of choices; the chosen one is a graphite plate.
+        t.SetTypeVariation("Segment", "Button");
+        t.SetFontSize("font_size", "Segment", 20);
+        t.SetStylebox("normal", "Segment", Box(new Color("DDE0DB"), 12, 3));
+        t.SetStylebox("hover", "Segment", Box(new Color("CFD3CD"), 12, 3));
+        t.SetStylebox("pressed", "Segment", Box(Graphite, 12, 3));
+        t.SetStylebox("hover_pressed", "Segment", Box(Graphite, 12, 3));
+        foreach (var c in new[] { "font_color", "font_hover_color", "font_focus_color" }) t.SetColor(c, "Segment", Graphite);
+        foreach (var c in new[] { "font_pressed_color", "font_hover_pressed_color" }) t.SetColor(c, "Segment", Chalk);
+
+        // Slider: a thin rule, graphite up to a square graphite grabber.
+        StyleBoxFlat Track(Color c) => new() { BgColor = c, ContentMarginTop = 2, ContentMarginBottom = 2 };
+        t.SetStylebox("slider", "HSlider", Track(Rule));
+        t.SetStylebox("grabber_area", "HSlider", Track(Graphite));
+        t.SetStylebox("grabber_area_highlight", "HSlider", Track(Graphite));
+        t.SetStylebox("focus", "HSlider", ring);
+        var grab = Image.CreateEmpty(12, 22, false, Image.Format.Rgba8);
+        grab.Fill(Graphite);
+        var grabTex = ImageTexture.CreateFromImage(grab);
+        t.SetIcon("grabber", "HSlider", grabTex);
+        t.SetIcon("grabber_highlight", "HSlider", grabTex);
         return t;
+    }
+
+    // A row of toggle buttons where exactly one is chosen.
+    public static HBoxContainer Segments(string[] labels, int selected, System.Action<int> pick, out Button[] buttons)
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 2);
+        var group = new ButtonGroup();
+        buttons = new Button[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            int index = i;
+            var b = buttons[i] = new Button { Text = labels[i], ThemeTypeVariation = "Segment", ToggleMode = true, ButtonGroup = group, ButtonPressed = i == selected };
+            b.Pressed += () => pick(index);
+            row.AddChild(b);
+        }
+        return row;
     }
 }
