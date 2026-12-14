@@ -98,7 +98,7 @@ public partial class GameMenu : CanvasLayer
         void Mode(int i)
         {
             Sandbox = i == 1;
-            modeNote.Text = Sandbox ? "$1,000,000 to start, no crew wages, no bankruptcy." : $"${Career.StartMoney:N0} to start. Your crew of four costs about $1,200 a day; ${Career.CreditLimit:N0} below zero you're bankrupt.";
+            modeNote.Text = Sandbox ? "$1,000,000 to start, no crew wages, no bankruptcy." : $"${Career.StartMoney:N0} to start. Your crew of four costs about $1,200 a day; the bank lends ${Career.CreditLimit:N0} per team; past that you're bankrupt.";
         }
         var mode = new VBoxContainer();
         mode.AddThemeConstantOverride("separation", 6);

@@ -10,11 +10,20 @@ public partial class ConstructionMenu : PanelContainer
     public Career Career;
     public System.Action<int> ShowPlot; // move the camera to a plot
 
-    Label _company, _money, _costs, _day, _rep, _jobName, _jobAddress, _status, _due, _blocked, _backlog, _offersHead, _noOffers, _crewHead, _rate, _districts;
+    Label _company, _money, _costs, _day, _rep, _backlog, _offersHead, _noOffers, _crewHead, _rate, _districts;
+    Button _newTeam;
     CompanyLogo _logo;
-    Control _jobsTab, _crewTab, _jobBox, _decision;
+    Control _jobsTab, _crewTab, _decision;
     VBoxContainer _offers, _staff, _market, _decisionBody;
-    ScheduleChart _chart;
+    readonly List<SiteView> _siteViews = new();
+
+    // The block for one team's job on the Jobs tab.
+    class SiteView
+    {
+        public Control Root;
+        public Label Name, Address, Status, Due, Blocked;
+        public ScheduleChart Chart;
+    }
     Button[] _overtime, _tabs;
     string _offersShown, _crewShown;
     Decision _decisionShown;
@@ -79,22 +88,28 @@ public partial class ConstructionMenu : PanelContainer
         // ---- Jobs tab ----
         var jobs = new VBoxContainer();
         jobs.AddThemeConstantOverride("separation", 10);
-        var jobBox = new VBoxContainer();
-        jobBox.AddThemeConstantOverride("separation", 8);
-        var jobHead = new VBoxContainer();
-        jobHead.AddThemeConstantOverride("separation", -2);
-        jobHead.AddChild(_jobName = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
-        jobHead.AddChild(_jobAddress = Ui.Text("", Ui.Body, 15, Ui.Steel));
-        jobBox.AddChild(jobHead);
-        jobBox.AddChild(_chart = new ScheduleChart());
-        jobBox.AddChild(_status = Ui.Text("", Ui.Body, 16, Ui.Graphite));
-        jobBox.AddChild(_due = Ui.Text("", Ui.BodyMedium, 16, Ui.Graphite));
-        _blocked = Ui.Text("", Ui.BodyMedium, 16, Ui.Graphite);
-        _blocked.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _blocked.AddThemeStyleboxOverride("normal", Ui.Box(Ui.Orange, 12, 8));
-        jobBox.AddChild(_blocked);
-        jobBox.AddChild(_backlog = Wrapped(15, Ui.Steel));
-        jobs.AddChild(_jobBox = jobBox);
+        for (int t = 0; t < Career.MaxTeams; t++)
+        {
+            var v = new SiteView();
+            var jobBox = new VBoxContainer();
+            jobBox.AddThemeConstantOverride("separation", 8);
+            var jobHead = new VBoxContainer();
+            jobHead.AddThemeConstantOverride("separation", -2);
+            jobHead.AddChild(v.Name = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
+            jobHead.AddChild(v.Address = Ui.Text("", Ui.Body, 15, Ui.Steel));
+            jobBox.AddChild(jobHead);
+            jobBox.AddChild(v.Chart = new ScheduleChart());
+            jobBox.AddChild(v.Status = Ui.Text("", Ui.Body, 16, Ui.Graphite));
+            jobBox.AddChild(v.Due = Ui.Text("", Ui.BodyMedium, 16, Ui.Graphite));
+            v.Blocked = Ui.Text("", Ui.BodyMedium, 16, Ui.Graphite);
+            v.Blocked.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            v.Blocked.AddThemeStyleboxOverride("normal", Ui.Box(Ui.Orange, 12, 8));
+            jobBox.AddChild(v.Blocked);
+            jobBox.AddChild(new HSeparator());
+            jobs.AddChild(v.Root = jobBox);
+            _siteViews.Add(v);
+        }
+        jobs.AddChild(_backlog = Wrapped(15, Ui.Steel));
 
         jobs.AddChild(_districts = Wrapped(14, Ui.Graphite));
         jobs.AddChild(_offersHead = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
@@ -122,6 +137,13 @@ public partial class ConstructionMenu : PanelContainer
         crew.AddChild(Ui.Text("Job market", Ui.BodyMedium, 18, Ui.Graphite));
         crew.AddChild(_market = new VBoxContainer());
         _market.AddThemeConstantOverride("separation", 4);
+        crew.AddChild(new HSeparator());
+        _newTeam = new Button { SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+        _newTeam.Pressed += () => Career.AddTeam();
+        crew.AddChild(_newTeam);
+        var teamNote = Wrapped(13, Ui.Steel);
+        teamNote.Text = $"Each team runs its own site with its own machines and builds one house at a time. Up to {Career.MaxTeams} teams.";
+        crew.AddChild(teamNote);
         var marketNote = Wrapped(13, Ui.Steel);
         marketNote.Text = $"New people every three days. Up to {Career.MaxStaff} on the crew. Letting someone go costs three days' wages.";
         crew.AddChild(marketNote);
@@ -145,7 +167,7 @@ public partial class ConstructionMenu : PanelContainer
         return l;
     }
 
-    public void Refresh(string waitingFor = null)
+    public void Refresh(System.Func<Site, string> waitingFor)
     {
         _company.Text = Settings.Company.Name;
         _logo.QueueRedraw();
@@ -191,26 +213,40 @@ public partial class ConstructionMenu : PanelContainer
         }
     }
 
-    void RefreshJob(string waitingFor)
+    void RefreshJob(System.Func<Site, string> waitingFor)
     {
-        var job = Career.Job;
-        _jobBox.Visible = job != null;
-        if (job == null) return;
-        _jobName.Text = $"{job.JobName} for {job.Client}";
-        _jobAddress.Text = $"{job.Address} · {Construction.QualityNames[(int)job.Quality].ToLower()} materials · ${job.Price:N0}";
-        _chart.Site = job;
-        _chart.QueueRedraw();
-        _status.Text = job.Done ? "Finished: waiting for the client's inspection"
-            : Career.Stalled ? $"{job.Current.Name}: work stopped"
-            : waitingFor != null ? $"{job.Current.Name}: waiting for {waitingFor}"
-            : $"{job.Current.Name}, {job.Progress:P0} · crew pace {Career.WorkRate:0.00}×";
-        double left = Career.JobDue - Career.Day;
-        _due.Text = left >= 0 ? $"Due on day {(int)Career.JobDue + 1}, {left:0.#} days left" : $"Late by {-left:0.#} days: −${job.Price * Career.LatePenalty:N0} a day";
-        _due.LabelSettings.FontColor = left < 2 ? Ui.Orange : Ui.Graphite;
-        _blocked.Visible = job.Blocked != null;
-        if (job.Blocked != null) _blocked.Text = $"Work stopped. {job.Blocked} (${job.CurrentCost:N0}).";
+        for (int t = 0; t < _siteViews.Count; t++)
+        {
+            var v = _siteViews[t];
+            var site = t < Career.Sites.Count ? Career.Sites[t] : null;
+            var job = site?.Job;
+            v.Root.Visible = site != null && (job != null || Career.Sites.Count > 1);
+            if (site == null) continue;
+            string team = Career.Sites.Count > 1 ? $"{site.Name}: " : "";
+            v.Chart.Visible = v.Status.Visible = v.Due.Visible = job != null;
+            v.Blocked.Visible = job?.Blocked != null;
+            if (job == null)
+            {
+                v.Name.Text = $"{team}free";
+                v.Address.Text = "Win a tender to give this team work.";
+                continue;
+            }
+            v.Name.Text = $"{team}{job.JobName} for {job.Client}";
+            v.Address.Text = $"{job.Address} · {Construction.QualityNames[(int)job.Quality].ToLower()} materials · ${job.Price:N0}";
+            v.Chart.Site = job;
+            v.Chart.QueueRedraw();
+            string waiting = waitingFor(site);
+            v.Status.Text = job.Done ? "Finished: waiting for the client's inspection"
+                : Career.Stalled(site) ? $"{job.Current.Name}: work stopped"
+                : waiting != null ? $"{job.Current.Name}: waiting for {waiting}"
+                : $"{job.Current.Name}, {job.Progress:P0} · team pace {Career.WorkRate(site):0.00}×";
+            double left = site.Due - Career.Day;
+            v.Due.Text = left >= 0 ? $"Due on day {(int)site.Due + 1}, {left:0.#} days left" : $"Late by {-left:0.#} days: −${job.Price * Career.LatePenalty:N0} a day";
+            v.Due.LabelSettings.FontColor = left < 2 ? Ui.Orange : Ui.Graphite;
+            if (job.Blocked != null) v.Blocked.Text = $"Work stopped. {job.Blocked} (${job.CurrentCost:N0}).";
+        }
         _backlog.Visible = Career.Backlog.Count > 0;
-        _backlog.Text = "Next: " + string.Join("; ", Career.Backlog.Select(c => $"{c.Job.Address} for {c.Job.Client}, due day {(int)c.Due + 1}"));
+        _backlog.Text = "Waiting for a free team: " + string.Join("; ", Career.Backlog.Select(c => $"{c.Job.Address} for {c.Job.Client}, due day {(int)c.Due + 1}"));
     }
 
     // Tender cards are rebuilt only when the tenders or bids change, so buttons keep hover and focus.
@@ -308,22 +344,33 @@ public partial class ConstructionMenu : PanelContainer
     {
         int present = Career.Staff.Count(e => e.Present(Career.Day));
         _crewHead.Text = $"Crew: {Career.Staff.Count} people";
-        _rate.Text = $"Pace {Career.WorkRate:0.00}× the plan ({present} at work). Wages ${Career.DailyWages:N0} a day."
+        _rate.Text = string.Join(" · ", Career.Sites.Select(site => $"{site.Name} pace {Career.WorkRate(site):0.00}×")) + $". Wages ${Career.DailyWages:N0} a day."
                      + (Career.Overtime ? $" Overtime: {Career.OvertimeSpeed:0.#}× faster, {Career.OvertimePay:0.#}× pay, moods drop every day." : "");
-        string key = string.Join(",", Career.Staff.Select(e => $"{e.Name}{e.Wage}{(int)e.Mood / 5}{e.Present(Career.Day)}"))
-                     + "|" + string.Join(",", Career.Market.Select(e => e.Name + e.Wage)) + Career.Staff.Count;
+        _newTeam.Visible = Career.Sites.Count < Career.MaxTeams;
+        _newTeam.Text = $"Found team {(char)('A' + Career.Sites.Count)} (−${Career.TeamCost:N0}, foreman ${Career.ForemanWage}/day)";
+        string key = string.Join(",", Career.Staff.Select(e => $"{e.Name}{e.Wage}{(int)e.Mood / 5}{e.Present(Career.Day)}{e.Team}"))
+                     + "|" + string.Join(",", Career.Market.Select(e => e.Name + e.Wage)) + Career.Staff.Count + Career.Sites.Count;
         if (key == _crewShown) return;
         _crewShown = key;
         Clear(_staff);
         Clear(_market);
-        foreach (var e in Career.Staff)
-            _staff.AddChild(Row(e, e.Present(Career.Day) ? $"mood {e.Mood:0}" : $"hurt, back day {(int)e.AwayUntil + 1}",
-                e.Mood < 35, $"Let go (−${Career.Severance(e):N0})", () => Career.Fire(e), true));
+        foreach (var site in Career.Sites)
+        {
+            if (Career.Sites.Count > 1) _staff.AddChild(Ui.Text(site.Name, Ui.BodyMedium, 15, Ui.Steel));
+            foreach (var e in Career.TeamOf(site.Team).ToList())
+            {
+                var row = Row(e, e.Present(Career.Day) ? $"mood {e.Mood:0}" : $"hurt, back day {(int)e.AwayUntil + 1}",
+                    e.Mood < 35, $"Let go (−${Career.Severance(e):N0})", () => Career.Fire(e), true);
+                if (Career.Sites.Count > 1) // move people between teams
+                    row.AddChild(Ui.Segments(Career.Sites.Select(x => ((char)('A' + x.Team)).ToString()).ToArray(), e.Team, i => Career.Assign(e, i), out _));
+                _staff.AddChild(row);
+            }
+        }
         foreach (var e in Career.Market)
             _market.AddChild(Row(e, "looking for work", false, "Hire", () => Career.Hire(e), Career.Staff.Count < Career.MaxStaff));
     }
 
-    static Control Row(Employee e, string state, bool warn, string action, System.Action act, bool enabled)
+    static HBoxContainer Row(Employee e, string state, bool warn, string action, System.Action act, bool enabled)
     {
         var row = new HBoxContainer();
         row.AddThemeConstantOverride("separation", 10);

@@ -26,6 +26,7 @@ public class Employee
     public int Wage;                // per day
     public double Mood = 70;        // 0-100; unhappy people work slower and quit
     public double AwayUntil = -1;   // hurt: off work until this day
+    public int Team;                // which site team they work on
 
     public bool Present(double day) => day >= AwayUntil;
     public double Output => (0.6 + 0.15 * Skill) * (Mood < 30 ? 0.7 : 1); // a skill-3 worker in a fair mood = 1.05
@@ -35,15 +36,29 @@ public record Offer(int Plot, string Client, int Budget, int Days, double Closes
 public record Bid(Offer Offer, int Price, Quality Quality);
 public record Contract(Construction Job, int Plot, double Due);                       // won, waiting for the crew
 public record Handover(Construction Job, double Days, int DaysLate, int Penalty, int Reputation, int Bonus);
+
+// One site team's current job. Team A exists from the start; more teams can be opened.
+public class Site
+{
+    public int Team;
+    public Construction Job;        // won and not handed over yet, or null
+    public int Plot = -1;
+    public double Due, Signed, StallUntil, HandoverAt = -1;
+    public bool Inspected, SeenPaid;
+    public int SeenPhase;
+    public string SeenBlocked;
+    public string Name => $"Team {(char)('A' + Team)}";
+}
 public record Choice(string Label, System.Action Pick);
 public record Decision(string Title, string Text, Choice[] Choices);
 
 public class Career
 {
-    public const int CreditLimit = 50_000;   // the bank covers this much below zero, no more
+    public const int CreditLimit = 50_000;   // per team: the bank lends more to a bigger company
     public const double LatePenalty = 0.03;  // share of the price lost per day late
     public const double RivalPace = 1.25;    // rivals take this much longer than the planned schedule
-    public const int MaxOffers = 3, MaxBacklog = 2, MaxStaff = 8, MarketSize = 3;
+    public const int MaxOffers = 3, MaxBacklog = 2, MaxStaff = 12, MarketSize = 3;
+    public const int MaxTeams = 3, TeamCost = 40_000, ForemanWage = 250; // a new team: machines, a site container and a foreman
     public const double OvertimeSpeed = 1.4, OvertimePay = 1.5;
     public const string City = "Millbrook";
     public static readonly District[] Districts =
@@ -59,7 +74,7 @@ public class Career
     static readonly double[] DefectChance = { 0.45, 0.12, 0.04 };
 
     public const int StartMoney = 100_000;
-    public readonly Account Bank = new() { Money = StartMoney };
+    public readonly Account Bank = new() { Money = StartMoney, Credit = CreditLimit };
     public bool Sandbox;
     public double Day;
     public int Reputation = 50;      // 0-100; it counts like a discount on your bids
@@ -68,24 +83,18 @@ public class Career
     public readonly List<Bid> Bids = new();
     public readonly List<Employee> Staff = new(), Market = new();
     public bool Overtime;
-    public Construction Job;         // won and not handed over yet, or null
-    public int JobPlot = -1;
-    public double JobDue, JobSigned;
+    public readonly List<Site> Sites = new() { new Site() };
     public readonly List<Contract> Backlog = new();
     public int Built;
     public readonly Dictionary<string, int> RivalHouses = Rivals.ToDictionary(r => r, _ => 0);
     public readonly bool[] Open = new bool[Districts.Length];
     public bool Bankrupt, Finished;
     public Decision Pending;         // an event waiting for the player; game time stops until it is decided
-    public Handover LastHandover;    // set at each handover; the UI clears it after showing it
+    public readonly Queue<Handover> Handovers = new(); // the UI shows and removes them
     public readonly List<(string Title, string Detail, bool Alert)> Events = new();
 
     readonly System.Random _rng;
-    double _nextOffer, _nextRivalGrab = 4, _dayDone, _stallUntil, _handoverAt = -1;
-    bool _inspected;
-    int _seenPhase;
-    bool _seenPaid;
-    string _seenBlocked;
+    double _nextOffer, _nextRivalGrab = 4, _dayDone;
 
     public int Money => Bank.Money;
     public int FreePlots => Plots.Count(p => p.Owner == PlotOwner.Empty);
@@ -94,11 +103,12 @@ public class Career
     public int BestRival => RivalHouses.Values.Max();
     public bool Won => Built > BestRival && Reputation >= WinReputation; // more houses than any single rival, and a good name
     public const int WinReputation = 50;
-    public int Commitments => (Job != null ? 1 : 0) + Backlog.Count + Bids.Count;
-    public bool CanBid => Commitments < 1 + MaxBacklog;
-    public bool Stalled => Day < _stallUntil;
-    public int DailyWages => Sandbox ? 0 : (int)(Staff.Sum(e => e.Wage) * (Overtime ? OvertimePay : 1));
-    public double WorkRate => Staff.Where(e => e.Present(Day)).Sum(e => e.Output) / 4 * (Overtime ? OvertimeSpeed : 1);
+    public int Commitments => Sites.Count(s => s.Job != null) + Backlog.Count + Bids.Count;
+    public bool CanBid => Commitments < Sites.Count + MaxBacklog;
+    public bool Stalled(Site s) => Day < s.StallUntil;
+    public int DailyWages => Sandbox ? 0 : (int)(Staff.Sum(e => e.Wage) * (Overtime ? OvertimePay : 1)) + (Sites.Count - 1) * ForemanWage;
+    public IEnumerable<Employee> TeamOf(int team) => Staff.Where(e => e.Team == team);
+    public double WorkRate(Site s) => TeamOf(s.Team).Where(e => e.Present(Day)).Sum(e => e.Output) / 4 * (Overtime ? OvertimeSpeed : 1);
     public Bid BidFor(int plot) => Bids.FirstOrDefault(b => b.Offer.Plot == plot);
     public static readonly double PlannedDays = Construction.HousePhases.Sum(p => p.Days);
 
@@ -126,13 +136,13 @@ public class Career
 
     // ---------- the clock ----------
 
-    // Advance the game by `days`. canWork is false while the site waits for machines or deliveries.
-    public void Tick(double days, bool canWork)
+    // Advance the game by `days`. canWork says whether a site may work (false while it waits for machines or deliveries).
+    public void Tick(double days, System.Func<Site, bool> canWork)
     {
         if (Bankrupt || Finished || Pending != null) return;
         Day += days;
         for (; _dayDone + 1 <= Day; _dayDone++) NewDay();
-        if (!Sandbox && Bank.Money < -CreditLimit)
+        if (!Sandbox && Bank.Money < -Bank.Credit)
         {
             Bankrupt = true;
             Post("Bankrupt", "The bank has closed your account.", true);
@@ -170,15 +180,18 @@ public class Career
                 RivalHouses[p.Rival]++;
             }
 
-        if (Job != null)
+        foreach (var site in Sites)
         {
-            if (canWork && !Stalled && !Job.Done) Job.Advance(days * WorkRate);
-            WatchJob();
-            if (Job.Done && !_inspected) Inspect();
-            else if (Job.Done && _handoverAt >= 0 && Day >= _handoverAt) HandOver();
+            var job = site.Job;
+            if (job == null) continue;
+            if (canWork(site) && !Stalled(site) && !job.Done) job.Advance(days * WorkRate(site));
+            Watch(site);
+            if (Pending != null) break; // one question at a time
+            if (job.Done && !site.Inspected) Inspect(site);
+            else if (job.Done && site.HandoverAt >= 0 && Day >= site.HandoverAt) HandOver(site);
         }
 
-        if (Job == null && Bids.Count == 0 && Plots.All(p => p.Complete))
+        if (Sites.All(s => s.Job == null) && Bids.Count == 0 && Plots.All(p => p.Complete))
         {
             Finished = true;
             Post($"{City} is built up", $"You built {Built}, the best rival {BestRival}.");
@@ -189,10 +202,11 @@ public class Career
     void NewDay()
     {
         Bank.Money -= DailyWages;
-        bool working = Job != null && !Job.Done;
+        var working = Sites.Where(s => s.Job != null && !s.Job.Done && !Stalled(s)).ToList();
         foreach (var e in Staff.ToList())
         {
-            e.Mood = System.Math.Clamp(e.Mood + (Overtime ? -7 : working ? 2 : 5), 0, 100);
+            bool busy = working.Any(s => s.Team == e.Team);
+            e.Mood = System.Math.Clamp(e.Mood + (Overtime ? -7 : busy ? 2 : 5), 0, 100);
             if (e.Mood < 15)
             {
                 Staff.Remove(e);
@@ -200,7 +214,7 @@ public class Career
             }
         }
         if ((int)_dayDone % 3 == 2) RefreshMarket();
-        if (working && Pending == null && !Stalled && _rng.NextDouble() < (Overtime ? 0.22 : 0.15)) RandomEvent();
+        if (working.Count > 0 && Pending == null && _rng.NextDouble() < (Overtime ? 0.22 : 0.15)) RandomEvent(working[_rng.Next(working.Count)]);
         else if (Pending == null && Staff.FirstOrDefault(e => e.Mood < 35) is { } sad && _rng.NextDouble() < 0.25) RaiseRequest(sad);
     }
 
@@ -269,28 +283,48 @@ public class Career
     {
         var o = b.Offer;
         Plots[o.Plot].Owner = PlotOwner.Player;
-        var job = new Construction { Bank = Bank, Price = b.Price, Client = o.Client, Address = Address(o.Plot), Quality = b.Quality, Credit = CreditLimit };
+        var job = new Construction { Bank = Bank, Price = b.Price, Client = o.Client, Address = Address(o.Plot), Quality = b.Quality };
         job.Accept();
         var contract = new Contract(job, o.Plot, System.Math.Ceiling(Day + o.Days)); // due at the end of that day
+        var free = Sites.FirstOrDefault(s => s.Job == null);
         Post($"Won {Address(o.Plot)}", $"${b.Price:N0}, {Construction.QualityNames[(int)b.Quality].ToLower()} materials. ${job.Upfront:N0} received"
-            + (Job != null ? ". It starts after the current job." : "."));
-        if (Job == null) Start(contract);
+            + (free == null ? ". It waits for a free team." : $". {free.Name} starts now."));
+        if (free != null) Start(free, contract);
         else Backlog.Add(contract);
     }
 
-    void Start(Contract c)
+    void Start(Site s, Contract c)
     {
-        Job = c.Job;
-        JobPlot = c.Plot;
-        JobSigned = Day;
-        JobDue = c.Due;
-        _inspected = false;
-        _handoverAt = -1;
-        _stallUntil = 0;
-        _seenPhase = 0;
-        _seenPaid = false;
-        _seenBlocked = null;
+        s.Job = c.Job;
+        s.Plot = c.Plot;
+        s.Signed = Day;
+        s.Due = c.Due;
+        s.Inspected = false;
+        s.HandoverAt = -1;
+        s.StallUntil = 0;
+        s.SeenPhase = 0;
+        s.SeenPaid = false;
+        s.SeenBlocked = null;
     }
+
+    // A new team takes the next waiting contract right away.
+    public bool AddTeam()
+    {
+        if (Sites.Count >= MaxTeams || (!Sandbox && Bank.Money - TeamCost < -Bank.Credit)) return false;
+        Bank.Money -= TeamCost;
+        Bank.Credit += CreditLimit;
+        var site = new Site { Team = Sites.Count };
+        Sites.Add(site);
+        Post($"{site.Name} founded", $"−${TeamCost:N0}. Move people onto it on the Crew tab.");
+        if (Backlog.Count > 0)
+        {
+            Start(site, Backlog[0]);
+            Backlog.RemoveAt(0);
+        }
+        return true;
+    }
+
+    public void Assign(Employee e, int team) => e.Team = System.Math.Clamp(team, 0, Sites.Count - 1);
 
     // ---------- the crew ----------
 
@@ -311,6 +345,7 @@ public class Career
     public bool Hire(Employee e)
     {
         if (Staff.Count >= MaxStaff || !Market.Remove(e)) return false;
+        e.Team = Sites.OrderBy(s => TeamOf(s.Team).Count()).First().Team; // joins the smallest team
         Staff.Add(e);
         Post($"{e.Name} hired", $"Skill {e.Skill}, ${e.Wage:N0} a day");
         return true;
@@ -337,26 +372,27 @@ public class Career
 
     void Ask(string title, string text, params Choice[] choices) => Pending = new Decision(title, text, choices);
 
-    void Stall(double days) => _stallUntil = System.Math.Max(_stallUntil, Day) + days;
+    void Stall(Site s, double days) => s.StallUntil = System.Math.Max(s.StallUntil, Day) + days;
 
-    void RandomEvent()
+    void RandomEvent(Site site)
     {
-        int phase = Job.PhaseIndex;
+        int phase = site.Job.PhaseIndex;
+        string where = Sites.Count > 1 ? $" at {site.Job.Address} ({site.Name})" : "";
         int roll = _rng.Next(3);
         if (roll == 0 && phase is 0 or 1 or 3)
-            Ask("Heavy rain", "A storm is coming. Rain will stop work for two days.",
-                new Choice("Wait it out (2 days lost)", () => Stall(2)),
-                new Choice("Tarps and pumps (−$6,000, half a day lost)", () => { Bank.Money -= 6_000; Stall(0.5); }));
+            Ask("Heavy rain", $"A storm is coming. Rain will stop work{where} for two days.",
+                new Choice("Wait it out (2 days lost)", () => Stall(site, 2)),
+                new Choice("Tarps and pumps (−$6,000, half a day lost)", () => { Bank.Money -= 6_000; Stall(site, 0.5); }));
         else if (roll == 1 && phase is 2 or 3)
         {
             string what = phase == 2 ? "bricks" : "roof tiles";
-            Ask("Supplier delay", $"The next load of {what} will come three days late.",
-                new Choice("Wait (3 days lost)", () => Stall(3)),
+            Ask("Supplier delay", $"The next load of {what}{where} will come three days late.",
+                new Choice("Wait (3 days lost)", () => Stall(site, 3)),
                 new Choice("Buy from another supplier (−$9,000)", () => Bank.Money -= 9_000));
         }
-        else if (Staff.Count > 0)
+        else if (TeamOf(site.Team).ToList() is { Count: > 0 } team)
         {
-            var hurt = Staff[_rng.Next(Staff.Count)];
+            var hurt = team[_rng.Next(team.Count)];
             Ask($"Accident: {hurt.Name} is hurt", $"{hurt.Name} fell from the scaffolding and is off work for five days."
                                                    + (Overtime ? " The crew is tired from overtime." : ""),
                 new Choice("Pay the bills and a bonus (−$3,000, crew mood +15)", () => { Bank.Money -= 3_000; Cheer(15); hurt.AwayUntil = Day + 5; }),
@@ -375,64 +411,77 @@ public class Career
     }
 
     // The client's inspection when the house is done. Cheap materials and a weak crew find more defects.
-    void Inspect()
+    void Inspect(Site site)
     {
-        _inspected = true;
-        double avgSkill = Staff.Count > 0 ? Staff.Average(e => e.Skill) : 1;
-        double chance = DefectChance[(int)Job.Quality] + (avgSkill < 2.5 ? 0.1 : 0);
-        if (_rng.NextDouble() >= chance) { _handoverAt = Day; return; }
-        Ask("Inspection found defects", $"{Job.Client} found cracks and a leaking window at {Job.Address}.",
-            new Choice("Fix it properly (−$8,000, 2 days)", () => { Bank.Money -= 8_000; _handoverAt = Day + 2; }),
-            new Choice("Patch it quickly (−$2,000, reputation −10)", () => { Bank.Money -= 2_000; Reputation = System.Math.Max(0, Reputation - 10); _handoverAt = Day; }));
+        var job = site.Job;
+        site.Inspected = true;
+        var team = TeamOf(site.Team).ToList();
+        double avgSkill = team.Count > 0 ? team.Average(e => e.Skill) : 1;
+        double chance = DefectChance[(int)job.Quality] + (avgSkill < 2.5 ? 0.1 : 0);
+        if (_rng.NextDouble() >= chance) { site.HandoverAt = Day; return; }
+        Ask("Inspection found defects", $"{job.Client} found cracks and a leaking window at {job.Address}.",
+            new Choice("Fix it properly (−$8,000, 2 days)", () => { Bank.Money -= 8_000; site.HandoverAt = Day + 2; }),
+            new Choice("Patch it quickly (−$2,000, reputation −10)", () => { Bank.Money -= 2_000; Reputation = System.Math.Max(0, Reputation - 10); site.HandoverAt = Day; }));
     }
 
-    void WatchJob()
+    void Watch(Site s)
     {
-        for (; _seenPhase < Job.PhaseIndex; _seenPhase++) { Post($"{Construction.HousePhases[_seenPhase].Name} finished"); _seenPaid = false; }
-        if (!Job.Done && Job.PhasePaid && !_seenPaid) { _seenPaid = true; Post($"{Job.Current.Name} started", $"${Job.CurrentCost:N0} paid"); }
-        if (Job.Blocked != _seenBlocked)
+        var job = s.Job;
+        string who = Sites.Count > 1 ? $" ({s.Name})" : "";
+        for (; s.SeenPhase < job.PhaseIndex; s.SeenPhase++) { Post($"{Construction.HousePhases[s.SeenPhase].Name} finished{who}"); s.SeenPaid = false; }
+        if (!job.Done && job.PhasePaid && !s.SeenPaid) { s.SeenPaid = true; Post($"{job.Current.Name} started{who}", $"${job.CurrentCost:N0} paid"); }
+        if (job.Blocked != s.SeenBlocked)
         {
-            _seenBlocked = Job.Blocked;
-            if (_seenBlocked != null) Post("Work stopped", _seenBlocked, true);
+            s.SeenBlocked = job.Blocked;
+            if (s.SeenBlocked != null) Post($"Work stopped{who}", s.SeenBlocked, true);
         }
     }
 
-    void HandOver()
+    void HandOver(Site site)
     {
-        int late = System.Math.Max(0, (int)System.Math.Ceiling(Day - JobDue - 0.01));
-        int penalty = (int)(Job.Price * System.Math.Min(LatePenalty * late, 0.3));
-        int bonus = Job.Quality == Quality.Premium && late == 0 ? Job.Price / 20 : 0;
-        int rep = (late == 0 ? 10 : -System.Math.Min(5 * late, 25)) + (Job.Quality == Quality.Premium ? 5 : 0);
+        var job = site.Job;
+        int late = System.Math.Max(0, (int)System.Math.Ceiling(Day - site.Due - 0.01));
+        int penalty = (int)(job.Price * System.Math.Min(LatePenalty * late, 0.3));
+        int bonus = job.Quality == Quality.Premium && late == 0 ? job.Price / 20 : 0;
+        int rep = (late == 0 ? 10 : -System.Math.Min(5 * late, 25)) + (job.Quality == Quality.Premium ? 5 : 0);
         Bank.Money += bonus - penalty;
         Reputation = System.Math.Clamp(Reputation + rep, 0, 100);
-        Plots[JobPlot].Complete = true;
+        Plots[site.Plot].Complete = true;
         Built++;
-        LastHandover = new Handover(Job, Day - JobSigned, late, penalty, rep, bonus);
-        Post("House handed over", late == 0 ? $"${Job.Price - Job.Upfront + bonus:N0} received, on time" : $"{late} {(late == 1 ? "day" : "days")} late: −${penalty:N0}", late > 0);
-        Job = null;
-        JobPlot = -1;
+        Handovers.Enqueue(new Handover(job, Day - site.Signed, late, penalty, rep, bonus));
+        Post("House handed over", late == 0 ? $"${job.Price - job.Upfront + bonus:N0} received, on time" : $"{late} {(late == 1 ? "day" : "days")} late: −${penalty:N0}", late > 0);
+        site.Job = null;
+        site.Plot = -1;
         if (Backlog.Count > 0)
         {
-            Start(Backlog[0]);
+            Start(site, Backlog[0]);
             Backlog.RemoveAt(0);
-            Post("Next job started", JobDue >= Day ? $"{Job.Address}, due in {JobDue - Day:0} days" : $"{Job.Address}, already {Day - JobDue:0} days late", JobDue - Day < 12);
+            var next = site.Job;
+            Post($"Next job started ({site.Name})", site.Due >= Day ? $"{next.Address}, due in {site.Due - Day:0} days" : $"{next.Address}, already {Day - site.Due:0} days late", site.Due - Day < 12);
         }
     }
 
     void Post(string title, string detail = null, bool alert = false) => Events.Add((title, detail, alert));
 
-    // The day the crew would be free for a new job, at the crew's current pace.
+    double Rate(Site s) => System.Math.Max(WorkRate(s), 0.1);
+
+    // The earliest day a team could start one more job, after its current job and everything already waiting.
     public double FreeOn()
     {
-        double rate = System.Math.Max(WorkRate, 0.1);
-        double left = Job == null ? 0 : (Construction.HousePhases.Skip(Job.PhaseIndex).Sum(p => p.Days) - Job.PhaseDays) / rate;
-        return Day + left + (Backlog.Count + Bids.Count) * PlannedDays / rate;
+        var free = Sites.Select(s => s.Job == null ? Day
+            : Day + (Construction.HousePhases.Skip(s.Job.PhaseIndex).Sum(p => p.Days) - s.Job.PhaseDays) / Rate(s)).ToList();
+        for (int i = 0; i < Backlog.Count + Bids.Count; i++)
+        {
+            int k = free.IndexOf(free.Min());
+            free[k] += PlannedDays / Rate(Sites[k]);
+        }
+        return free.Min();
     }
 
     // ---------- checks ----------
 
     // Dev balance check: simple players for every tender. Run with "-- --balance".
-    public static string Balance(int games, double share, Quality quality, bool careful)
+    public static string Balance(int games, double share, Quality quality, bool careful, bool grow = false)
     {
         int wins = 0, bankrupt = 0, late = 0, handovers = 0;
         long money = 0;
@@ -442,11 +491,13 @@ public class Career
             for (int i = 0; i < 25_000 && !c.Finished && !c.Bankrupt; i++) // at most 250 days
             {
                 if (c.Pending != null) c.Decide(c.Money > 30_000 ? 1 : 0); // pay to save time when there is money
-                if (careful && c.Staff.Count < 6 && c.Money > 40_000 && c.Market.OrderByDescending(e => e.Skill).FirstOrDefault(e => e.Skill >= 3) is { } good) c.Hire(good);
+                if (careful && grow && c.Sites.Count < MaxTeams && c.Backlog.Count > 0 && c.Money > 150_000 && c.AddTeam())
+                    for (int k = 0; k < c.Staff.Count; k++) c.Assign(c.Staff[k], k % c.Sites.Count);
+                if (careful && c.Staff.Count < (grow ? 5 : 6) * c.Sites.Count && c.Money > 40_000 && c.Market.OrderByDescending(e => e.Skill).FirstOrDefault(e => e.Skill >= 3) is { } good) c.Hire(good);
                 foreach (var o in c.Offers.ToList())
-                    if (!careful || c.FreeOn() + PlannedDays / System.Math.Max(c.WorkRate, 0.1) + 1 <= c.Day + o.Days) c.PlaceBid(o, share, quality);
-                c.Tick(0.01, true);
-                if (c.LastHandover != null) { handovers++; if (c.LastHandover.DaysLate > 0) late++; c.LastHandover = null; }
+                    if (!careful || c.FreeOn() + PlannedDays + 1 <= c.Day + o.Days) c.PlaceBid(o, share, quality);
+                c.Tick(0.01, _ => true);
+                while (c.Handovers.TryDequeue(out var h)) { handovers++; if (h.DaysLate > 0) late++; }
             }
             if (c.Bankrupt) bankrupt++;
             else if (c.Won) wins++;
@@ -460,7 +511,7 @@ public class Career
         for (double t = 0; t < days; t += 0.01)
         {
             if (c.Pending != null) c.Decide(choice);
-            c.Tick(0.01, true);
+            c.Tick(0.01, _ => true);
         }
     }
 
@@ -469,14 +520,14 @@ public class Career
         var c = new Career(1);
         Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 15 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, fifteen free plots, four workers, one open district at the start");
         Trace.Assert(c.Offers.All(o => c.Plots[o.Plot].District == 0), "tenders only come from open districts");
-        Trace.Assert(c.DailyWages > 900 && c.DailyWages < 1_500 && System.Math.Abs(c.WorkRate - 0.975) < 0.01, "a fair starting crew");
+        Trace.Assert(c.DailyWages > 900 && c.DailyWages < 1_500 && System.Math.Abs(c.WorkRate(c.Sites[0]) - 0.975) < 0.01, "a fair starting crew");
         var o = c.Offers[0];
         Trace.Assert(c.PlaceBid(o, 0.9, Quality.Standard) && !c.PlaceBid(o, 1.0, Quality.Standard), "one bid per tender");
         Run(c, o.Closes - c.Day + 0.05);
-        Trace.Assert(c.Job != null && c.Job.Price == (int)(o.Budget * 0.9 / 1000) * 1000, "a low bid with a fair name wins");
+        Trace.Assert(c.Sites[0].Job?.Price == (int)(o.Budget * 0.9 / 1000) * 1000, "a low bid with a fair name wins");
 
         c.Overtime = true;
-        Trace.Assert(System.Math.Abs(c.WorkRate - 0.975 * OvertimeSpeed) < 0.01, "overtime speeds the crew up");
+        Trace.Assert(System.Math.Abs(c.WorkRate(c.Sites[0]) - 0.975 * OvertimeSpeed) < 0.01, "overtime speeds the crew up");
         c.Overtime = false;
 
         var f = c.Staff[0];
@@ -488,7 +539,7 @@ public class Career
 
         c.Pending = new Decision("Test", "", new[] { new Choice("ok", () => { }) });
         double day = c.Day;
-        c.Tick(1, true);
+        c.Tick(1, _ => true);
         Trace.Assert(c.Day == day, "time stops while a decision waits");
         c.Decide(0);
         Run(c, 30, 1);
@@ -497,7 +548,7 @@ public class Career
         var high = new Career(2);
         high.PlaceBid(high.Offers[0], 1.2, Quality.Standard);
         Run(high, 8);
-        Trace.Assert(high.Plots.Any(p => p.Owner == PlotOwner.Rival) && high.Built == 0 && high.Job == null, "a greedy bid loses to rivals");
+        Trace.Assert(high.Plots.Any(p => p.Owner == PlotOwner.Rival) && high.Built == 0 && high.Sites[0].Job == null, "a greedy bid loses to rivals");
 
         var cheap = new Construction { Quality = Quality.Cheap };
         var premium = new Construction { Quality = Quality.Premium };
@@ -512,11 +563,21 @@ public class Career
         sandbox.StartSandbox();
         Run(sandbox, 30);
         Trace.Assert(!sandbox.Bankrupt && sandbox.Money == 1_000_000, "sandbox has no wages");
-        for (int i = 0; i < 1000 && !sandbox.Finished; i++) sandbox.Tick(0.1, true);
+        for (int i = 0; i < 1000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
         Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 15, "the city finishes once every plot is built");
 
         var rising = new Career(6) { Built = 2, Reputation = 55 };
-        rising.Tick(0.01, true);
+        rising.Tick(0.01, _ => true);
         Trace.Assert(rising.Open[1] && !rising.Open[2], "Oak Avenue opens at two houses and reputation 55");
+
+        var two = new Career(7);
+        int wages = two.DailyWages;
+        Trace.Assert(two.AddTeam() && two.Sites.Count == 2 && two.Money == StartMoney - TeamCost && two.DailyWages == wages + ForemanWage, "a second team costs money and a foreman");
+        two.Assign(two.Staff[0], 1);
+        two.Assign(two.Staff[1], 1);
+        Trace.Assert(two.CanBid && two.WorkRate(two.Sites[1]) > 0 && two.WorkRate(two.Sites[0]) < 0.975, "each team works at its own members' pace");
+        foreach (var x in two.Offers.ToList()) two.PlaceBid(x, 0.9, Quality.Standard);
+        Run(two, 7);
+        Trace.Assert(two.Sites.Count(s => s.Job != null) == 2, "two teams build two houses at once");
     }
 }

@@ -7,6 +7,7 @@ public record Phase(string Name, double Days, int Cost);
 public class Account
 {
     public int Money;
+    public int Credit; // how far below zero the bank lets the company go
 }
 
 public enum Quality { Cheap, Standard, Premium }
@@ -30,7 +31,6 @@ public class Construction
     public int Price = 180_000;
     public int Upfront => (int)(Price * UpfrontShare);
     public Quality Quality = Quality.Standard;
-    public int Credit; // how far below zero the bank lets this job's phases be paid
     public int PhaseCost(int i) => (int)(HousePhases[i].Cost * QualityCost[(int)Quality]);
     public int CurrentCost => PhaseCost(PhaseIndex);
     public int TotalCost => System.Linq.Enumerable.Range(0, HousePhases.Length).Sum(PhaseCost);
@@ -66,7 +66,7 @@ public class Construction
         {
             if (!PhasePaid)
             {
-                if (Money - CurrentCost < -Credit)
+                if (Money - CurrentCost < -Bank.Credit)
                 {
                     Blocked = $"Not enough money for {Current.Name}";
                     return;
