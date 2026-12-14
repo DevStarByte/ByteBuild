@@ -51,7 +51,7 @@ public partial class GameMenu : CanvasLayer
 
     void ShowTitle()
     {
-        Board("ByteBuild", 108, $"Build more houses on {Career.Street} than your rivals, and don't go bankrupt.", "Esc pauses the game.");
+        Board("ByteBuild", 108, $"Become the top builder of {Career.City}: build more houses than any rival, keep a good name, and don't go bankrupt.", "Esc pauses the game.");
         _onTitle = true;
         Items(("New game", ShowCompany), ("Settings", () => ShowSettings(ShowTitle)), ("Quit", Quit));
     }

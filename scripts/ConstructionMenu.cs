@@ -10,7 +10,7 @@ public partial class ConstructionMenu : PanelContainer
     public Career Career;
     public System.Action<int> ShowPlot; // move the camera to a plot
 
-    Label _company, _money, _costs, _day, _rep, _jobName, _jobAddress, _status, _due, _blocked, _backlog, _offersHead, _noOffers, _crewHead, _rate;
+    Label _company, _money, _costs, _day, _rep, _jobName, _jobAddress, _status, _due, _blocked, _backlog, _offersHead, _noOffers, _crewHead, _rate, _districts;
     CompanyLogo _logo;
     Control _jobsTab, _crewTab, _jobBox, _decision;
     VBoxContainer _offers, _staff, _market, _decisionBody;
@@ -48,7 +48,7 @@ public partial class ConstructionMenu : PanelContainer
         var head = new HBoxContainer();
         var left = new VBoxContainer();
         left.AddThemeConstantOverride("separation", -2);
-        left.AddChild(Ui.Text(Career.Street, Ui.Display, 32, Ui.Graphite));
+        left.AddChild(Ui.Text(Career.City, Ui.Display, 32, Ui.Graphite));
         left.AddChild(_day = Ui.Text("", Ui.Body, 15, Ui.Steel));
         left.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         var bank = new VBoxContainer();
@@ -96,6 +96,7 @@ public partial class ConstructionMenu : PanelContainer
         jobBox.AddChild(_backlog = Wrapped(15, Ui.Steel));
         jobs.AddChild(_jobBox = jobBox);
 
+        jobs.AddChild(_districts = Wrapped(14, Ui.Graphite));
         jobs.AddChild(_offersHead = Ui.Text("", Ui.BodyMedium, 18, Ui.Graphite));
         jobs.AddChild(_noOffers = Ui.Text("No tenders right now. Clients call every few days.", Ui.Body, 15, Ui.Steel));
         jobs.AddChild(_offers = new VBoxContainer());
@@ -152,8 +153,17 @@ public partial class ConstructionMenu : PanelContainer
         _money.LabelSettings.FontColor = Career.Money < 0 ? Ui.Orange : Ui.Graphite;
         _rep.Text = $"Reputation {Career.Reputation}";
         _costs.Text = Career.Sandbox ? "Sandbox" : $"Wages ${Career.DailyWages:N0} a day";
-        _day.Text = $"Day {(int)Career.Day + 1} · you built {Career.Built}, rivals {Career.RivalBuilt}, {Career.FreePlots} plots free";
+        _day.Text = $"Day {(int)Career.Day + 1} · houses: you {Career.Built}, " + string.Join(", ", Career.RivalHouses.Select(r => $"{r.Key.Split(' ')[0]} {r.Value}"));
         _overtime[Career.Overtime ? 1 : 0].ButtonPressed = true;
+
+        var next = Enumerable.Range(0, Career.Districts.Length).FirstOrDefault(d => !Career.Open[d]);
+        _districts.Visible = next > 0;
+        if (next > 0)
+        {
+            var d = Career.Districts[next];
+            _districts.Text = $"Next district: {d.Name}, clients pay about {d.Budget - 1:P0} more. Opens at {d.OpensAtBuilt} houses built "
+                              + $"(you have {Career.Built}) and reputation {d.OpensAtRep} (you have {Career.Reputation}).";
+        }
 
         RefreshDecision();
         RefreshJob(waitingFor);

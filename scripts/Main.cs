@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
-// Linden Street: the career, every plot's house, rival builds, and the player's site rig
+// The city: the career, every plot's house in every district, rival builds, and the player's site rig
 // (machines, crew, pallets) that moves to whichever plot is being built.
 public partial class Main : Node3D
 {
@@ -13,6 +13,7 @@ public partial class Main : Node3D
     readonly List<House> _houses = new();     // one per plot
     readonly List<Label3D> _labels = new();   // plot signs floating above each free or rival plot
     readonly List<Node3D> _forSale = new();
+    readonly List<Label3D> _districtSigns = new();
     Node3D _rig;                               // everything that belongs to the player's current site
     Construction _rigJob;
     Vehicle _excavator, _truck, _mixer, _flatbed;
@@ -39,7 +40,7 @@ public partial class Main : Node3D
                          ("lowball, cheap, everything", 0.9, Quality.Cheap, false), ("budget, standard, careful", 1.0, Quality.Standard, true),
                          ("lowball, standard, careful", 0.9, Quality.Standard, true), ("110%, premium, careful", 1.1, Quality.Premium, true),
                      })
-                GD.Print($"{name,-28} " + Career.Balance(100, share, q, careful));
+                GD.Print($"{name,-28} " + Career.Balance(40, share, q, careful));
             GetTree().Quit();
             return;
         }
@@ -99,10 +100,10 @@ public partial class Main : Node3D
         var job = _career.Job;
         return $"Day {(int)_career.Day + 1}, ${_career.Money:N0} in the bank, reputation {_career.Reputation}. "
                + (job == null ? "No job on site." : $"{job.Address}: {job.Current.Name} is {job.Progress:P0} done.")
-               + $" You built {_career.Built} houses, rivals {_career.RivalBuilt}.";
+               + $" You built {_career.Built} houses; the best rival {_career.BestRival}.";
     }
 
-    void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, 4);
+    void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + 4);
 
     static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street" };
 
@@ -116,7 +117,7 @@ public partial class Main : Node3D
             if (a[0] == "settings") _gameMenu.ShowSettings(_gameMenu.ShowPause);
             if (a[0] == "summary")
             {
-                var job = new Construction { Price = 190_000, Client = "The Novak family", Address = Career.Address(3) };
+                var job = new Construction { Price = 190_000, Client = "The Novak family", Address = _career.Address(3) };
                 job.Accept();
                 job.Advance(100);
                 _gameMenu.ShowSummary(new Handover(job, 14.2, 1, 5_700, -5, 0));
@@ -127,7 +128,8 @@ public partial class Main : Node3D
                 _gameMenu = null;
                 GetTree().Paused = false; // the title board paused the game
                 _hud.Visible = true;
-                _camera.Distance = 80;
+                _camera.Distance = a.Contains("city") ? 190 : 80;
+                if (a.Contains("city")) _camera.Position = new Vector3(0, 0, -70);
                 _speed.Set(3);
                 if (a.Contains("sign")) foreach (var o in _career.Offers.ToList()) _career.PlaceBid(o, 0.9, Quality.Standard);
                 if (a.Contains("crew")) { _menu.ShowTab(1); _menu.Refresh(); }
@@ -182,15 +184,16 @@ public partial class Main : Node3D
         {
             _ended = true;
             _gameMenu.ShowEnd("Bankrupt", $"Day {(int)_career.Day + 1}. The crew's wages took the account past the ${Career.CreditLimit:N0} the bank would lend. "
-                                          + $"You built {_career.Built} houses on {Career.Street}.");
+                                          + $"You built {_career.Built} houses in {Career.City}.");
         }
         else if (!_ended && _career.Finished)
         {
             _ended = true;
             bool won = _career.Won;
-            _gameMenu.ShowEnd(won ? "Street won" : "Street lost",
-                $"{Career.Street} is finished on day {(int)_career.Day + 1}. You built {_career.Built} houses, rivals built {_career.RivalBuilt}. "
-                + (_career.Built > _career.RivalBuilt && !won ? $"But your reputation is below {Career.WinReputation}: too many late handovers. " : "")
+            _gameMenu.ShowEnd(won ? $"Top builder of {Career.City}" : "Outbuilt",
+                $"{Career.City} is built up on day {(int)_career.Day + 1}. You built {_career.Built} houses; "
+                + string.Join(", ", _career.RivalHouses.Select(r => $"{r.Key} {r.Value}")) + ". "
+                + (_career.Built > _career.BestRival && !won ? $"But your reputation is below {Career.WinReputation}: too many late handovers. " : "")
                 + $"Bank: ${_career.Money:N0}, reputation {_career.Reputation}.");
         }
     }
@@ -217,12 +220,20 @@ public partial class Main : Node3D
             _forSale[i].Visible = plot.Owner == PlotOwner.Empty;
             bool waiting = plot.Owner == PlotOwner.Player && i != _career.JobPlot; // signed, in the backlog
             _labels[i].Visible = !plot.Complete && (plot.Owner != PlotOwner.Player || waiting);
-            _labels[i].Text = waiting ? $"{Career.Address(i)}\nYour next job"
+            string address = _career.Address(i);
+            _labels[i].Text = waiting ? $"{address}\nYour next job"
                 : plot.Owner == PlotOwner.Rival ? $"{plot.Rival}\nbuilding"
-                : _career.BidFor(i) is { } bid ? $"{Career.Address(i)}\nYour bid: ${bid.Price:N0}"
-                : offer != null ? $"{Career.Address(i)}\nTender: budget ${offer.Budget:N0}"
-                : $"{Career.Address(i)}\nFor sale";
+                : _career.BidFor(i) is { } bid ? $"{address}\nYour bid: ${bid.Price:N0}"
+                : offer != null ? $"{address}\nTender: budget ${offer.Budget:N0}"
+                : _career.Open[plot.District] ? $"{address}\nFor sale" : $"{address}\nFor sale (district closed to you)";
             _labels[i].Modulate = offer != null ? Ui.Orange : Colors.White;
+        }
+        for (int d = 0; d < Career.Districts.Length; d++)
+        {
+            var district = Career.Districts[d];
+            _districtSigns[d].Text = _career.Open[d] ? district.Name
+                : $"{district.Name}\nOpens at {district.OpensAtBuilt} houses built and reputation {district.OpensAtRep}";
+            _districtSigns[d].Modulate = _career.Open[d] ? Colors.White : new Color(1, 1, 1, 0.6f);
         }
     }
 
@@ -231,7 +242,8 @@ public partial class Main : Node3D
     {
         _rigJob = job;
         if (job == null) return; // the rig stays where it was; vehicles drive off on their own
-        _rig.Position = new Vector3(_career.Plots[_career.JobPlot].X, 0, 0);
+        var plot = _career.Plots[_career.JobPlot];
+        _rig.Position = new Vector3(plot.X, 0, plot.Z);
         _delivered = -1;
         _truckLoad = 0;
     }
@@ -255,29 +267,47 @@ public partial class Main : Node3D
         // Ground with a hole at every plot; each house's soil block fills its hole until digging starts.
         var grass = House.Mat(new Color(0.32f, 0.45f, 0.22f), 0.95f);
         var soil = House.Mat(new Color(0.36f, 0.27f, 0.18f), 1);
+        var asphalt = House.Mat(new Color(0.18f, 0.18f, 0.19f), 0.9f);
+        var pavement = House.Mat(new Color(0.6f, 0.6f, 0.58f), 0.85f);
+        var stripe = House.Mat(new Color(0.85f, 0.85f, 0.8f), 0.6f);
         float hw = House.PitW / 2, hd = House.PitD / 2, big = 1500; // big enough that the world edge is never visible
         void Ground(float x0, float x1, float z0, float z1)
         {
+            if (x1 <= x0 || z1 <= z0) return;
             var c = new Vector3((x0 + x1) / 2, 0, (z0 + z1) / 2);
             var size = new Vector3(x1 - x0, 0, z1 - z0);
             House.MakeBox(this, c + new Vector3(0, -House.Dig / 2 - 0.03f, 0), size + new Vector3(0, House.Dig - 0.06f, 0), soil);
             House.MakeBox(this, c + new Vector3(0, -0.03f, 0), size + new Vector3(0, 0.06f, 0), grass);
         }
-        Ground(-big, big, hd, big);
-        Ground(-big, big, -big, -hd);
-        float left = -big;
-        foreach (var x in Career.PlotXs)
+        float above = big;
+        foreach (var d in Career.Districts.OrderByDescending(d => d.Z)) // front to back
         {
-            Ground(left, x - hw, -hd, hd);
-            left = x + hw;
-        }
-        Ground(left, big, -hd, hd);
-        House.MakeBox(this, new Vector3(0, -House.Dig - 0.5f, 0), new Vector3(2 * big, 1, 2 * big), soil);
+            Ground(-big, big, d.Z + hd, above);
+            float left = -big;
+            foreach (var x in d.Xs)
+            {
+                Ground(left, x - hw, d.Z - hd, d.Z + hd);
+                left = x + hw;
+            }
+            Ground(left, big, d.Z - hd, d.Z + hd);
+            above = d.Z - hd;
 
-        House.MakeBox(this, new Vector3(0, 0.05f, 14), new Vector3(2 * big, 0.1f, 8), House.Mat(new Color(0.18f, 0.18f, 0.19f), 0.9f)); // road
-        House.MakeBox(this, new Vector3(0, 0.1f, 9), new Vector3(2 * big, 0.2f, 2), House.Mat(new Color(0.6f, 0.6f, 0.58f), 0.85f));   // sidewalk
-        var stripe = House.Mat(new Color(0.85f, 0.85f, 0.8f), 0.6f);
-        for (float x = -120; x <= 120; x += 6) House.MakeBox(this, new Vector3(x, 0.11f, 14), new Vector3(3, 0.01f, 0.15f), stripe);
+            House.MakeBox(this, new Vector3(0, 0.05f, d.Z + 14), new Vector3(2 * big, 0.1f, 8), asphalt);
+            House.MakeBox(this, new Vector3(0, 0.1f, d.Z + 9), new Vector3(2 * big, 0.2f, 2), pavement);
+            for (float x = -120; x <= 120; x += 6) House.MakeBox(this, new Vector3(x, 0.11f, d.Z + 14), new Vector3(3, 0.01f, 0.15f), stripe);
+            var name = new Label3D
+            {
+                Position = new Vector3(d.Xs.Min() - 22, 4, d.Z + 6), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.Display,
+                FontSize = 200, PixelSize = 0.012f, OutlineSize = 30, OutlineModulate = new Color(0, 0, 0, 0.5f), NoDepthTest = true,
+            };
+            AddChild(name);
+            _districtSigns.Add(name);
+        }
+        Ground(-big, big, -big, above);
+        House.MakeBox(this, new Vector3(0, -House.Dig - 0.5f, 0), new Vector3(2 * big, 1, 2 * big), soil);
+        // A cross street ties the districts together.
+        float crossTop = Career.Districts.Max(d => d.Z) + 18, crossBottom = Career.Districts.Min(d => d.Z) + 10;
+        House.MakeBox(this, new Vector3(-78, 0.05f, (crossTop + crossBottom) / 2), new Vector3(8, 0.1f, crossTop - crossBottom), asphalt);
 
         var looks = new[]
         {
@@ -285,17 +315,18 @@ public partial class Main : Node3D
             (new Color(0.85f, 0.82f, 0.7f), new Color(0.25f, 0.25f, 0.28f)),
             (new Color(0.9f, 0.86f, 0.78f), new Color(0.45f, 0.2f, 0.15f)),
             (new Color(0.8f, 0.84f, 0.86f), new Color(0.3f, 0.28f, 0.26f)),
+            (new Color(0.88f, 0.8f, 0.72f), new Color(0.5f, 0.3f, 0.2f)),
         };
         var post = House.Mat(new Color(0.5f, 0.5f, 0.5f), 0.5f, 0.6f);
         var board = House.Mat(Ui.Orange, 0.6f);
-        for (int i = 0; i < Career.PlotXs.Length; i++)
+        for (int i = 0; i < _career.Plots.Length; i++)
         {
-            float x = Career.PlotXs[i];
-            var h = new House { Position = new Vector3(x, 0, 0), PlasterColor = looks[i % 4].Item1, RoofColor = looks[i % 4].Item2, Seed = i + 1 };
+            var plot = _career.Plots[i];
+            var h = new House { Position = new Vector3(plot.X, 0, plot.Z), PlasterColor = looks[i % looks.Length].Item1, RoofColor = looks[(i * 3) % looks.Length].Item2, Seed = i + 1 };
             AddChild(h);
             _houses.Add(h);
 
-            var sign = new Node3D { Position = new Vector3(x + 4, 0, 7.4f) };
+            var sign = new Node3D { Position = new Vector3(plot.X + 4, 0, plot.Z + 7.4f) };
             House.MakeBox(sign, new Vector3(0, 0.9f, 0), new Vector3(0.08f, 1.8f, 0.08f), post);
             House.MakeBox(sign, new Vector3(0, 1.75f, 0.05f), new Vector3(1.4f, 0.8f, 0.05f), board);
             AddChild(sign);
@@ -303,22 +334,25 @@ public partial class Main : Node3D
 
             var label = new Label3D
             {
-                Position = new Vector3(x, 7.5f, 2), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
+                Position = new Vector3(plot.X, 7.5f, plot.Z + 2), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.BodyMedium,
                 FontSize = 96, PixelSize = 0.012f, OutlineSize = 18, OutlineModulate = new Color(0, 0, 0, 0.55f), NoDepthTest = true,
             };
             AddChild(label);
             _labels.Add(label);
         }
 
+        // Back gardens between the streets get trees; the site container stands at a plot's left, so keep clear of z > -12 behind each street.
         var rng = new RandomNumberGenerator { Seed = 7 };
         var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
         var leaves = House.Mat(new Color(0.2f, 0.38f, 0.15f), 0.9f);
-        for (int i = 0; i < 50; i++)
-        {
-            var p = new Vector3(rng.RandfRange(-110, 110), 0, rng.RandfRange(-70, -16));
-            House.MakeBox(this, p + new Vector3(0, 1.5f, 0), new Vector3(0.4f, 3, 0.4f), bark);
-            AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 2, Height = 4 }, Position = p + new Vector3(0, 4.5f, 0), MaterialOverride = leaves });
-        }
+        foreach (var d in Career.Districts)
+            for (int i = 0; i < 40; i++)
+            {
+                var p = new Vector3(rng.RandfRange(-120, 120), 0, d.Z + rng.RandfRange(-48, -16));
+                if (Mathf.Abs(p.X + 78) < 6) continue; // not on the cross street
+                House.MakeBox(this, p + new Vector3(0, 1.5f, 0), new Vector3(0.4f, 3, 0.4f), bark);
+                AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 2, Height = 4 }, Position = p + new Vector3(0, 4.5f, 0), MaterialOverride = leaves });
+            }
     }
 
     void BuildRig()
