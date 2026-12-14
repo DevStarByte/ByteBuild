@@ -9,6 +9,7 @@ public partial class House : Node3D
     public Color RoofColor = new(0.6f, 0.24f, 0.16f);
     public int Seed = 1;
     public BuildingType Type = BuildingType.All[0];
+    public bool Decor; // a finished background building: no construction parts, no furniture, only what shows from the street
 
     // The pit fits the largest building type, so every plot's hole in the ground is the same size.
     public const float PitW = 15.6f, PitD = 12.6f, Dig = 0.8f;
@@ -49,6 +50,13 @@ public partial class House : Node3D
         else BuildRoof();
         BuildFinishing();
         ShowStage(Construction.HousePhases.Length, 1);
+        if (Decor) // drop everything a passer-by never sees, so a street full of them stays cheap
+        {
+            foreach (var n in new[] { _scaffold, _rebar, _formwork, _pit, _floors }) foreach (var c in n.GetChildren()) c.QueueFree();
+            foreach (var r in _rooms) r.QueueFree();
+            _rooms.Clear();
+            _blocks.Visible = false; // hidden behind the plaster
+        }
     }
 
     // phase == HousePhases.Length means finished.

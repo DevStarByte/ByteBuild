@@ -64,9 +64,10 @@ public class Career
     public const string City = "Millbrook";
     public static readonly District[] Districts =
     {
-        new("Linden Street", 0, new float[] { -60, -40, -20, 0, 20, 40, 60 }, new[] { 1, 5 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1 }),
-        new("Oak Avenue", -70, new float[] { -60, -40, -20, 0, 20, 40, 60 }, new[] { 3 }, 1.3, 2, 55, new[] { 0, 0, 1, 2, 3 }),
-        new("Harbor Heights", -140, new float[] { -50, -30, -10, 10, 30, 50 }, new[] { 0, 5 }, 1.65, 5, 65, new[] { 0, 2, 3, 4, 4 }),
+        // Plots sit in two blocks either side of the middle avenue (x = 0); the outer avenues run at x = ±100.
+        new("Linden Street", 0, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, new[] { 1, 6 }, 1.0, 0, 0, new[] { 0, 0, 0, 1, 1 }),
+        new("Oak Avenue", -70, new float[] { -80, -60, -40, -20, 20, 40, 60, 80 }, new[] { 3 }, 1.3, 2, 55, new[] { 0, 0, 1, 2, 3 }),
+        new("Harbor Heights", -140, new float[] { -60, -40, -20, 20, 40, 60 }, new[] { 0, 5 }, 1.65, 5, 65, new[] { 0, 2, 3, 4, 4 }),
     };
     public static readonly double[] BidSteps = { 0.9, 1.0, 1.1, 1.2 }; // share of the client's budget
     public static readonly string[] Rivals = { "Ironclad Construction", "Hartley & Sons" };
@@ -592,7 +593,7 @@ public class Career
     public static void SelfCheck()
     {
         var c = new Career(1);
-        Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 15 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, fifteen free plots, four workers, one open district at the start");
+        Trace.Assert(c.Offers.Count == 2 && c.FreePlots == 17 && c.Staff.Count == 4 && c.Open.Count(o => o) == 1, "two tenders, seventeen free plots, four workers, one open district at the start");
         Trace.Assert(c.Offers.All(o => c.Plots[o.Plot].District == 0), "tenders only come from open districts");
         Trace.Assert(c.DailyWages > 900 && c.DailyWages < 1_500 && System.Math.Abs(c.WorkRate(c.Sites[0]) - 0.975) < 0.01, "a fair starting crew");
         var o = c.Offers[0];
@@ -638,8 +639,8 @@ public class Career
         Run(sandbox, 30);
         Trace.Assert(!sandbox.Bankrupt && sandbox.Money == 1_000_000, "sandbox has no wages");
         for (int i = 0; i < 1000 && !sandbox.Finished; i++) sandbox.Tick(0.1, _ => true);
-        Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 15, "the city finishes once every plot is built");
-        Trace.Assert(sandbox.RivalValue.Values.Sum() > 15 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
+        Trace.Assert(sandbox.Finished && sandbox.RivalBuilt == 17, "the city finishes once every plot is built");
+        Trace.Assert(sandbox.RivalValue.Values.Sum() > 17 * 120_000L && sandbox.BuiltValue == 0 && !sandbox.Won, "rivals score the value of what they build");
 
         var rising = new Career(6) { Built = 2, Reputation = 55 };
         rising.Tick(0.01, _ => true);

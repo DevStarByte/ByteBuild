@@ -358,6 +358,10 @@ public partial class Main : Node3D
             House.MakeBox(this, c + new Vector3(0, -House.Dig / 2 - 0.03f, 0), size + new Vector3(0, House.Dig - 0.06f, 0), soil);
             House.MakeBox(this, c + new Vector3(0, -0.03f, 0), size + new Vector3(0, 0.06f, 0), grass);
         }
+        // The town grid: an east-west street per district, three avenues running north-south (x = -100, 0, 100),
+        // buildings on the far side of every street, and the harbour behind Harbor Heights.
+        float[] avenues = { -100, 0, 100 };
+        const float QuayZ = -160;
         float above = big;
         foreach (var d in Career.Districts.OrderByDescending(d => d.Z)) // front to back
         {
@@ -372,21 +376,43 @@ public partial class Main : Node3D
             above = d.Z - hd;
 
             House.MakeBox(this, new Vector3(0, 0.05f, d.Z + 14), new Vector3(2 * big, 0.1f, 8), asphalt);
-            House.MakeBox(this, new Vector3(0, 0.1f, d.Z + 9), new Vector3(2 * big, 0.2f, 2), pavement);
-            for (float x = -120; x <= 120; x += 6) House.MakeBox(this, new Vector3(x, 0.11f, d.Z + 14), new Vector3(3, 0.01f, 0.15f), stripe);
+            foreach (var sz in new[] { d.Z + 9, d.Z + 19 }) // pavements on both sides, broken where an avenue crosses
+            {
+                float from = -big;
+                foreach (var ax in avenues)
+                {
+                    House.MakeBox(this, new Vector3((from + ax - 4) / 2, 0.1f, sz), new Vector3(ax - 4 - from, 0.2f, 2), pavement);
+                    from = ax + 4;
+                }
+                House.MakeBox(this, new Vector3((from + big) / 2, 0.1f, sz), new Vector3(big - from, 0.2f, 2), pavement);
+            }
+            for (float x = -160; x <= 160; x += 6)
+                if (avenues.All(ax => Mathf.Abs(x - ax) > 7)) House.MakeBox(this, new Vector3(x, 0.11f, d.Z + 14), new Vector3(3, 0.01f, 0.15f), stripe);
+            foreach (var ax in avenues) // zebra crossings on both sides of every junction
+                foreach (var side in new[] { -6.5f, 6.5f })
+                    for (float z = d.Z + 10.6f; z < d.Z + 17.6f; z += 1f)
+                        House.MakeBox(this, new Vector3(ax + side, 0.111f, z), new Vector3(2.4f, 0.01f, 0.5f), stripe);
             var name = new Label3D
             {
-                Position = new Vector3(d.Xs.Min() - 22, 4, d.Z + 6), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.Display,
+                Position = new Vector3(-112, 4, d.Z + 6), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Font = Ui.Display,
                 FontSize = 200, PixelSize = 0.012f, OutlineSize = 30, OutlineModulate = new Color(0, 0, 0, 0.5f), NoDepthTest = true,
             };
             AddChild(name);
             _districtSigns.Add(name);
         }
-        Ground(-big, big, -big, above);
+        Ground(-big, big, QuayZ, above);
         House.MakeBox(this, new Vector3(0, -House.Dig - 0.5f, 0), new Vector3(2 * big, 1, 2 * big), soil);
-        // A cross street ties the districts together.
-        float crossTop = Career.Districts.Max(d => d.Z) + 18, crossBottom = Career.Districts.Min(d => d.Z) + 10;
-        House.MakeBox(this, new Vector3(-78, 0.05f, (crossTop + crossBottom) / 2), new Vector3(8, 0.1f, crossTop - crossBottom), asphalt);
+        float avTop = Career.Districts.Max(d => d.Z) + 800; // the avenues run on out of town
+        foreach (var ax in avenues)
+        {
+            House.MakeBox(this, new Vector3(ax, 0.055f, (avTop + QuayZ) / 2), new Vector3(8, 0.11f, avTop - QuayZ), asphalt);
+            for (float z = QuayZ + 4; z < avTop; z += 6)
+                if (Career.Districts.All(d => Mathf.Abs(z - (d.Z + 14)) > 6)) House.MakeBox(this, new Vector3(ax, 0.116f, z), new Vector3(0.15f, 0.01f, 3), stripe);
+        }
+
+        BuildStreetFronts();
+        BuildHarbour(QuayZ);
+        BuildPark();
 
         var looks = new[]
         {
@@ -420,18 +446,121 @@ public partial class Main : Node3D
             _labels.Add(label);
         }
 
-        // Back gardens between the streets get trees; the site container stands at a plot's left, so keep clear of z > -12 behind each street.
+        // Back gardens between the streets get trees.
         var rng = new RandomNumberGenerator { Seed = 7 };
         var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
         var leaves = House.Mat(new Color(0.2f, 0.38f, 0.15f), 0.9f);
-        foreach (var d in Career.Districts)
+        foreach (var d in Career.Districts.Where(d => d.Z > -140)) // back gardens; behind Harbor Heights lies the quay
             for (int i = 0; i < 40; i++)
             {
-                var p = new Vector3(rng.RandfRange(-120, 120), 0, d.Z + rng.RandfRange(-48, -16));
-                if (Mathf.Abs(p.X + 78) < 6) continue; // not on the cross street
+                var p = new Vector3(rng.RandfRange(-96, 96), 0, d.Z + rng.RandfRange(-36, -14));
+                if (avenues.Any(ax => Mathf.Abs(p.X - ax) < 7)) continue; // not on an avenue
                 House.MakeBox(this, p + new Vector3(0, 1.5f, 0), new Vector3(0.4f, 3, 0.4f), bark);
                 AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 2, Height = 4 }, Position = p + new Vector3(0, 4.5f, 0), MaterialOverride = leaves });
             }
     }
 
+
+    // Finished buildings on the far side of every street, facing it, with street trees between them; a town hall at the west end.
+    void BuildStreetFronts()
+    {
+        var rng = new RandomNumberGenerator { Seed = 11 };
+        var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
+        var leaves = House.Mat(new Color(0.24f, 0.42f, 0.18f), 0.9f);
+        Color[] plaster = { new(0.93f, 0.9f, 0.84f), new(0.86f, 0.8f, 0.7f), new(0.8f, 0.84f, 0.86f), new(0.9f, 0.82f, 0.76f), new(0.82f, 0.86f, 0.8f) };
+        Color[] roofs = { new(0.6f, 0.24f, 0.16f), new(0.25f, 0.25f, 0.28f), new(0.45f, 0.2f, 0.15f) };
+        int seed = 500;
+        foreach (var d in Career.Districts)
+        {
+            foreach (var x in d.Xs)
+            {
+                var type = BuildingType.All[d.Types[rng.RandiRange(0, d.Types.Length - 1)]];
+                if (type.Kind == Kind.Museum) type = BuildingType.All[(int)Kind.Office]; // one museum per street is plenty, and that one is a plot
+                AddChild(new House
+                {
+                    Decor = true, Type = type, Seed = seed++, Position = new Vector3(x, 0, d.Z + 20.5f + type.D / 2), RotationDegrees = new Vector3(0, 180, 0),
+                    PlasterColor = plaster[rng.RandiRange(0, plaster.Length - 1)], RoofColor = roofs[rng.RandiRange(0, roofs.Length - 1)],
+                });
+                if (Mathf.Abs(x + 10) > 6) Tree(new Vector3(x + 10, 0, d.Z + 21.2f), bark, leaves, 0.8f); // street trees between the fronts
+            }
+        }
+        var hall = BuildingType.All[(int)Kind.Museum];
+        var lindenZ = Career.Districts[0].Z;
+        AddChild(new House { Decor = true, Type = hall, Seed = 7, Position = new Vector3(-125, 0, lindenZ + 20.5f + hall.D / 2), RotationDegrees = new Vector3(0, 180, 0), PlasterColor = new Color(0.86f, 0.82f, 0.74f) });
+        AddChild(new Label3D { Text = "Town Hall", Font = Ui.Display, FontSize = 160, PixelSize = 0.012f, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, OutlineSize = 24, OutlineModulate = new Color(0, 0, 0, 0.5f), Position = new Vector3(-125, 11, lindenZ + 24) });
+    }
+
+    void Tree(Vector3 at, Material bark, Material leaves, float scale = 1)
+    {
+        House.MakeBox(this, at + new Vector3(0, 1.5f * scale, 0), new Vector3(0.4f, 3, 0.4f) * scale, bark);
+        AddChild(new MeshInstance3D { Mesh = new SphereMesh { Radius = 2 * scale, Height = 4 * scale }, Position = at + new Vector3(0, 4.5f * scale, 0), MaterialOverride = leaves });
+    }
+
+    // Behind Harbor Heights: a stone quay, open water, a pier with boats, and a lighthouse on the breakwater.
+    void BuildHarbour(float quayZ)
+    {
+        var stone = House.Mat(new Color(0.55f, 0.54f, 0.5f), 0.8f);
+        var wood = House.Mat(new Color(0.45f, 0.33f, 0.22f), 0.85f);
+        var water = new StandardMaterial3D { AlbedoColor = new Color(0.12f, 0.28f, 0.36f), Roughness = 0.08f, Metallic = 0.2f };
+        House.MakeBox(this, new Vector3(0, -0.45f, quayZ - 0.3f), new Vector3(3000, 1.5f, 0.6f), stone);  // quay wall
+        House.MakeBox(this, new Vector3(0, -0.75f, quayZ - 1500), new Vector3(3000, 0.1f, 3000), water); // the sea, out to the horizon
+        foreach (var px in new[] { -40f, 40f })                                                             // two piers
+        {
+            House.MakeBox(this, new Vector3(px, 0.15f, quayZ - 15), new Vector3(4, 0.2f, 30), wood);
+            for (float z = quayZ - 3; z > quayZ - 30; z -= 4)
+                foreach (var sx in new[] { -1.8f, 1.8f })
+                    House.MakeBox(this, new Vector3(px + sx, -0.4f, z), new Vector3(0.3f, 1.3f, 0.3f), wood);
+        }
+        var hullColors = new[] { new Color(0.85f, 0.85f, 0.82f), new Color(0.6f, 0.15f, 0.12f), new Color(0.15f, 0.25f, 0.45f) };
+        var boats = new[] { new Vector3(-34, 0, quayZ - 12), new Vector3(-46, 0, quayZ - 22), new Vector3(46, 0, quayZ - 10), new Vector3(34, 0, quayZ - 25) };
+        for (int i = 0; i < boats.Length; i++)
+        {
+            var b = boats[i];
+            House.MakeBox(this, b + new Vector3(0, -0.4f, 0), new Vector3(2.6f, 1f, 8f), House.Mat(hullColors[i % hullColors.Length], 0.5f));
+            House.MakeBox(this, b + new Vector3(0, 0.5f, 1f), new Vector3(1.8f, 1f, 2.4f), House.Mat(new Color(0.92f, 0.92f, 0.9f), 0.5f));
+            if (i % 2 == 0) House.MakeBox(this, b + new Vector3(0, 3f, -1f), new Vector3(0.12f, 6f, 0.12f), wood); // a sailing boat's mast
+        }
+        House.MakeBox(this, new Vector3(-90, -0.2f, quayZ - 40), new Vector3(6, 1f, 80), stone);          // breakwater
+        var red = House.Mat(new Color(0.75f, 0.15f, 0.12f), 0.5f);
+        var white = House.Mat(new Color(0.95f, 0.95f, 0.93f), 0.5f);
+        for (int i = 0; i < 5; i++)                                                                         // lighthouse, striped
+            AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 1.6f - i * 0.15f, BottomRadius = 1.75f - i * 0.15f, Height = 2.4f }, Position = new Vector3(-90, 1.5f + i * 2.4f, quayZ - 78), MaterialOverride = i % 2 == 0 ? red : white });
+        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.6f, BottomRadius = 1f, Height = 1.6f }, Position = new Vector3(-90, 13.5f, quayZ - 78), MaterialOverride = House.Mat(new Color(1f, 0.92f, 0.6f), 0.2f) });
+    }
+
+    // East of the town: a park with paths, a pond with a fountain, benches and plenty of trees.
+    void BuildPark()
+    {
+        const float x0 = 108, x1 = 200, z0 = -150, z1 = 30, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+        var lawn = House.Mat(new Color(0.36f, 0.52f, 0.25f), 0.95f);
+        var gravel = House.Mat(new Color(0.78f, 0.74f, 0.64f), 0.95f);
+        var water = new StandardMaterial3D { AlbedoColor = new Color(0.2f, 0.38f, 0.45f), Roughness = 0.05f, Metallic = 0.2f };
+        var stone = House.Mat(new Color(0.75f, 0.74f, 0.7f), 0.7f);
+        var wood = House.Mat(new Color(0.5f, 0.35f, 0.22f), 0.8f);
+        House.MakeBox(this, new Vector3(cx, 0.015f, cz), new Vector3(x1 - x0, 0.03f, z1 - z0), lawn);
+        House.MakeBox(this, new Vector3(cx, 0.04f, cz), new Vector3(x1 - x0, 0.02f, 3), gravel);            // paths across
+        House.MakeBox(this, new Vector3(cx, 0.04f, cz), new Vector3(3, 0.02f, z1 - z0), gravel);
+        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 14, BottomRadius = 14, Height = 0.06f }, Position = new Vector3(cx, 0.05f, cz), MaterialOverride = stone });
+        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 13, BottomRadius = 13, Height = 0.06f }, Position = new Vector3(cx, 0.07f, cz), MaterialOverride = water });
+        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 2.5f, BottomRadius = 2.8f, Height = 0.8f }, Position = new Vector3(cx, 0.4f, cz), MaterialOverride = stone });
+        AddChild(new MeshInstance3D { Mesh = new CylinderMesh { TopRadius = 0.3f, BottomRadius = 0.4f, Height = 2.4f }, Position = new Vector3(cx, 1.2f, cz), MaterialOverride = stone });
+        var spray = new CpuParticles3D { Amount = 60, Lifetime = 1.4f, Position = new Vector3(cx, 2.5f, cz), Direction = Vector3.Up, Spread = 18, InitialVelocityMin = 3, InitialVelocityMax = 4,
+            Mesh = new SphereMesh { Radius = 0.08f, Height = 0.16f, Material = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.92f, 1f, 0.7f), Transparency = BaseMaterial3D.TransparencyEnum.Alpha } } };
+        AddChild(spray);
+        for (int i = 0; i < 8; i++) // benches round the pond
+        {
+            float a = i * Mathf.Tau / 8 + 0.2f;
+            AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = new Vector3(2f, 0.45f, 0.6f) }, Position = new Vector3(cx + Mathf.Cos(a) * 16.5f, 0.25f, cz + Mathf.Sin(a) * 16.5f), Rotation = new Vector3(0, -a + Mathf.Pi / 2, 0), MaterialOverride = wood });
+        }
+        var rng = new RandomNumberGenerator { Seed = 21 };
+        var bark = House.Mat(new Color(0.35f, 0.25f, 0.15f), 0.9f);
+        var leafColors = new[] { House.Mat(new Color(0.2f, 0.38f, 0.15f), 0.9f), House.Mat(new Color(0.28f, 0.45f, 0.18f), 0.9f), House.Mat(new Color(0.35f, 0.42f, 0.15f), 0.9f) };
+        for (int i = 0; i < 70; i++)
+        {
+            var p = new Vector3(rng.RandfRange(x0 + 3, x1 - 3), 0, rng.RandfRange(z0 + 3, z1 - 3));
+            if (Mathf.Abs(p.X - cx) < 3.5f || Mathf.Abs(p.Z - cz) < 3.5f || new Vector2(p.X - cx, p.Z - cz).Length() < 19) continue; // keep paths and pond clear
+            Tree(p, bark, leafColors[i % leafColors.Length], rng.RandfRange(0.8f, 1.4f));
+        }
+        AddChild(new Label3D { Text = "Millbrook Park", Font = Ui.Display, FontSize = 160, PixelSize = 0.012f, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, OutlineSize = 24, OutlineModulate = new Color(0, 0, 0, 0.5f), Position = new Vector3(cx, 8, z1 - 4) });
+    }
 }
