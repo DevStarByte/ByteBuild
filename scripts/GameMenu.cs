@@ -213,7 +213,9 @@ public partial class GameMenu : CanvasLayer
     {
         var net = Net.I;
         string info = !net.Host ? "Connected. Pick a team; the host starts the game."
-            : $"Lobby code {net.Code} for players on this network" + (net.InternetCode != null ? $", {net.InternetCode} for players on the internet." : ".");
+            : $"Lobby code {net.Code} for players on this network"
+              + (net.VpnCode != null ? $", {net.VpnCode} for players on your Tailscale network" : "")
+              + (net.InternetCode != null ? $", {net.InternetCode} for players on the internet." : ".");
         Board("Lobby", 72, info, net.Status);
         _back = () => { _back = null; net.Leave(); ShowMultiplayer(); };
 
@@ -245,7 +247,7 @@ public partial class GameMenu : CanvasLayer
 
         if (net.Host)
         {
-            var start = Items(("Start game", net.Start), ("Copy lobby code", () => DisplayServer.ClipboardSet(net.InternetCode ?? net.Code)), ("Leave", () => _back()));
+            var start = Items(("Start game", net.Start), ("Copy lobby code", () => DisplayServer.ClipboardSet(net.InternetCode ?? net.VpnCode ?? net.Code)), ("Leave", () => _back()));
             start.Disabled = net.Players.Count < 2;
             if (start.Disabled) start.TooltipText = "Waiting for a second player";
         }

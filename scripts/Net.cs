@@ -29,6 +29,7 @@ public partial class Net : Node
     public bool Host, Started, Sandbox;
     public int Seed, Speed = 1;
     public string Code, InternetCode; // lobby codes for the same network and, if the router opens the port, the internet
+    public string VpnCode;            // lobby code for players on the same Tailscale (or ZeroTier) network, when this computer is on one
     public string Status;             // a line for the lobby board: connecting, errors
     public System.Action Changed;     // the lobby changed
     public System.Action Lost;        // the host went away during the game
@@ -88,7 +89,9 @@ public partial class Net : Node
         Multiplayer.MultiplayerPeer = peer;
         Host = true;
         Players = new() { Me(1) };
-        Code = Encode(LanAddress());
+        var (lan, vpn) = Addresses();
+        Code = Encode(lan);
+        VpnCode = Encode(vpn);
         Status = "Looking for a way through your router for players on the internet…";
         var upnp = _upnp = new Upnp();
         System.Threading.Tasks.Task.Run(() => // asking the router can take a few seconds
@@ -101,7 +104,7 @@ public partial class Net : Node
             {
                 if (_upnp != upnp) return; // left the lobby meanwhile
                 InternetCode = Encode(ext);
-                Status = InternetCode != null ? null : $"Your router didn't open the game to the internet: players there can't join unless UDP port {Port} is forwarded to this computer.";
+                Status = InternetCode != null || VpnCode != null ? null : $"Your router didn't open the game to the internet: players there can't join unless UDP port {Port} is forwarded to this computer, or you all use Tailscale.";
                 Changed?.Invoke();
             }).CallDeferred();
         });
@@ -140,7 +143,7 @@ public partial class Net : Node
         }
         Host = Started = false;
         Players = new();
-        Code = InternetCode = Status = null;
+        Code = InternetCode = VpnCode = Status = null;
         Town = null;
         Mine = null;
     }
@@ -375,11 +378,23 @@ public partial class Net : Node
         return $"{n >> 24 & 255}.{n >> 16 & 255}.{n >> 8 & 255}.{n & 255}";
     }
 
-    // This computer's address on the local network.
-    static string LanAddress()
+    // This computer's address on the local network, and on a Tailscale or ZeroTier network if it is on one.
+    static (string lan, string vpn) Addresses()
     {
-        var ips = IP.GetLocalAddresses().Where(a => System.Net.IPAddress.TryParse(a, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !a.StartsWith("127.")).ToList();
-        return ips.FirstOrDefault(a => a.StartsWith("192.168.") || a.StartsWith("10.") || System.Text.RegularExpressions.Regex.IsMatch(a, @"^172\.(1[6-9]|2\d|3[01])\.")) ?? ips.FirstOrDefault() ?? "127.0.0.1";
+        var all = IP.GetLocalInterfaces().SelectMany(i => ((string[])i["addresses"]).Select(a => (name: $"{i["name"]} {i["friendly"]}", a))).ToList();
+        var ips = all.Where(x => System.Net.IPAddress.TryParse(x.a, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !x.a.StartsWith("127.")).ToList();
+        var vpn = ips.FirstOrDefault(x => IsVpn(x.name, x.a)).a;
+        var home = ips.Where(x => !IsVpn(x.name, x.a) && !x.name.StartsWith("docker") && !x.name.StartsWith("br-")).Select(x => x.a).ToList(); // container bridges aren't the home network
+        var lan = home.FirstOrDefault(a => a.StartsWith("192.168.") || a.StartsWith("10.") || System.Text.RegularExpressions.Regex.IsMatch(a, @"^172\.(1[6-9]|2\d|3[01])\.")) ?? home.FirstOrDefault() ?? "127.0.0.1";
+        return (lan, vpn);
+    }
+
+    // Tailscale hands out 100.64.0.0/10 addresses; ZeroTier's adapters are named zt… or ZeroTier.
+    static bool IsVpn(string iface, string ip)
+    {
+        iface = iface.ToLowerInvariant();
+        var b = System.Net.IPAddress.TryParse(ip, out var a) ? a.GetAddressBytes() : null;
+        return iface.Contains("tailscale") || iface.Contains("zerotier") || iface.StartsWith("zt") || (b?.Length == 4 && b[0] == 100 && (b[1] & 0xC0) == 64);
     }
 
     public static void SelfCheck()
@@ -390,5 +405,7 @@ public partial class Net : Node
         Trace.Assert(Decode("hello") == null && Decode("ZZZZ-ZZZ") == null && Decode("") == null, "bad codes are refused");
         Trace.Assert(Decode("127.0.0.1") == "127.0.0.1" && Decode("localhost") == "localhost", "a typed address works too");
         Trace.Assert(Encode("::1") == null && Encode(null) == null, "only IPv4 makes a code");
+        Trace.Assert(IsVpn("tailscale0 tailscale0", "100.101.5.7") && IsVpn("eth9 Tailscale", "100.64.0.1") && IsVpn("ztabcd1234 ztabcd1234", "10.147.17.4"), "Tailscale and ZeroTier are recognised");
+        Trace.Assert(!IsVpn("wlan0 wlan0", "192.168.178.89") && !IsVpn("eth0 eth0", "100.128.0.1") && !IsVpn("eth0 eth0", "100.63.255.1"), "home networks and other 100.x addresses aren't");
     }
 }
