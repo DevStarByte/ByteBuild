@@ -191,10 +191,36 @@ public partial class Main : Node3D
         AddChild(timer);
         if (!Net.Online)
         {
+            // BYTEBUILD_NET_DIR=<folder>: swap invite and reply codes through files there, like two friends in a chat
+            // (join with "direct"; BYTEBUILD_NET_V4=1 drops the IPv6 address from the invite to test IPv4 alone).
+            var dir = System.Environment.GetEnvironmentVariable("BYTEBUILD_NET_DIR");
+            bool letIn = false, joined = false, replied = false;
             if (a[1] == "host") net.HostLobby();
-            else net.Join("127.0.0.1");
+            else if (a[1] != "direct") net.Join("127.0.0.1");
             timer.Timeout += () =>
             {
+                if (dir != null && a[1] == "host" && net.InviteCode != null && !System.IO.File.Exists($"{dir}/invite.txt"))
+                    System.IO.File.WriteAllText($"{dir}/invite.txt", net.InviteCode);
+                if (dir != null && a[1] == "host" && !letIn && System.IO.File.Exists($"{dir}/reply.txt"))
+                {
+                    letIn = true;
+                    net.LetIn(System.IO.File.ReadAllText($"{dir}/reply.txt"));
+                    GD.Print("host: let in");
+                }
+                if (a[1] == "direct" && !joined && System.IO.File.Exists($"{dir}/invite.txt"))
+                {
+                    joined = true;
+                    var invite = Punch.Decode(System.IO.File.ReadAllText($"{dir}/invite.txt"));
+                    if (System.Environment.GetEnvironmentVariable("BYTEBUILD_NET_V4") != null) invite = invite with { V6 = null };
+                    GD.Print($"join: invite v4 {invite.V4 != null} v6 {invite.V6 != null}");
+                    net.Join(Punch.Encode(invite));
+                }
+                if (a[1] == "direct" && !replied && net.ReplyCode != null)
+                {
+                    replied = true;
+                    System.IO.File.WriteAllText($"{dir}/reply.txt", net.ReplyCode);
+                }
+                if (net.Status != null && Engine.GetProcessFrames() % 50 == 0) GD.Print($"{a[1]}: {net.Status}");
                 if (a[1] == "coop" && net.Self is { Team: not 0 }) net.PickTeam(0);
                 if (a[1] == "host" && net.Players.Count >= 2 && (System.Environment.GetEnvironmentVariable("BYTEBUILD_NET_COOP") == null || net.TeamsInUse.Count == 1))
                     net.Start();

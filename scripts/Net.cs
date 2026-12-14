@@ -30,6 +30,8 @@ public partial class Net : Node
     public int Seed, Speed = 1;
     public string Code, InternetCode; // lobby codes for the same network and, if the router opens the port, the internet
     public string VpnCode;            // lobby code for players on the same Tailscale (or ZeroTier) network, when this computer is on one
+    public string InviteCode;         // for friends on other networks: they answer with a reply code (see Punch)
+    public string ReplyCode;          // a joining player's answer to an invite code, for the host to paste
     public string Status;             // a line for the lobby board: connecting, errors
     public System.Action Changed;     // the lobby changed
     public System.Action Lost;        // the host went away during the game
@@ -39,6 +41,17 @@ public partial class Net : Node
     static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     double _sendIn;
     Upnp _upnp;
+    int _session;                     // bumped by Leave: work started for an earlier lobby finds out it is stale
+    record Target(Punch.Endpoints To, double Until);
+    readonly List<Target> _punches = new(); // addresses to send packets at, so the routers on both ends let the game through
+    double _punchIn, _keepAliveAt;
+    System.Net.IPEndPoint _stun;      // host: pinged now and then so the router keeps the invite code's port
+    Punch.Endpoints _direct;          // joining with an invite code: the host's addresses
+    string _myV6;
+    int _localPort, _attempt;
+    double _joinUntil;
+    static readonly byte[] Hello1 = { 0xBB };
+    static double Now => Time.GetTicksMsec() / 1000.0;
 
     public static Net Get(SceneTree tree)
     {
@@ -58,8 +71,27 @@ public partial class Net : Node
                 foreach (var c in Town.Active.Where(c => c.Index == CompanyOf(gone.Team))) c.Post($"{gone.Name} left the game", "Their company stays in the town.");
             SendLobby();
         };
-        Multiplayer.ConnectedToServer += () => RpcId(1, MethodName.Hello, JsonSerializer.Serialize(Me(0), Json));
-        Multiplayer.ConnectionFailed += () => Fail("Could not reach the host. Check the code; over the internet the host's router must let the game through.");
+        Multiplayer.ConnectedToServer += () =>
+        {
+            ReplyCode = null;
+            _joinUntil = 0;
+            RpcId(1, MethodName.Hello, JsonSerializer.Serialize(Me(0), Json));
+        };
+        Multiplayer.ConnectionFailed += () =>
+        {
+            if (_direct != null && Now < _joinUntil) // the host may not have let us in yet: keep knocking
+            {
+                Callable.From(() =>
+                {
+                    if (_direct == null) return;
+                    (Multiplayer.MultiplayerPeer as ENetMultiplayerPeer)?.Close(); // frees the port for the next try
+                    ConnectDirect();
+                }).CallDeferred();
+                return;
+            }
+            Fail(_direct != null ? "Couldn't get through to the host. Check that the host pasted your reply code. Some routers never let direct connections through; then use Tailscale."
+                : "Could not reach the host. Check the code; over the internet the host's router must let the game through.");
+        };
         Multiplayer.ServerDisconnected += () =>
         {
             if (Started) Lost?.Invoke();
@@ -76,25 +108,42 @@ public partial class Net : Node
 
     // ---------- lobby ----------
 
-    public bool HostLobby()
+    // Opens a lobby. The invite code needs this computer's internet address first, so the server opens a moment later.
+    public void HostLobby()
     {
         Leave();
-        var peer = new ENetMultiplayerPeer();
-        var err = peer.CreateServer(Port, MaxPlayers - 1);
-        if (err != Error.Ok)
-        {
-            Status = $"Could not open port {Port} ({err}). Is another game hosting on this computer?";
-            return false;
-        }
-        Multiplayer.MultiplayerPeer = peer;
+        int session = _session;
         Host = true;
         Players = new() { Me(1) };
         var (lan, vpn) = Addresses();
         Code = Encode(lan);
         VpnCode = Encode(vpn);
-        Status = "Looking for a way through your router for players on the internet…";
+        Status = "Opening the lobby…";
+        System.Threading.Tasks.Task.Run(() => // asks the STUN server with the game's own port, before ENet takes it
+        {
+            var seen = Punch.Discover(Port);
+            var v6 = Punch.PublicV6();
+            Callable.From(() => { if (_session == session) OpenServer(seen, v6); }).CallDeferred();
+        });
+    }
+
+    void OpenServer((string Ip, int Port, System.Net.IPEndPoint Server)? seen, string v6)
+    {
+        var peer = new ENetMultiplayerPeer();
+        var err = peer.CreateServer(Port, MaxPlayers - 1);
+        if (err != Error.Ok)
+        {
+            Fail($"Could not open port {Port} ({err}). Is another game hosting on this computer?");
+            return;
+        }
+        Multiplayer.MultiplayerPeer = peer;
+        _stun = seen?.Server;
+        _myV6 = v6;
+        InviteCode = Punch.Encode(new Punch.Endpoints(seen?.Ip, seen?.Port ?? 0, v6, Port));
+        Status = InviteCode == null ? "No internet connection found: only players on this network can join." : null;
+        Changed?.Invoke();
         var upnp = _upnp = new Upnp();
-        System.Threading.Tasks.Task.Run(() => // asking the router can take a few seconds
+        System.Threading.Tasks.Task.Run(() => // if the router allows it, a short code works over the internet too
         {
             string ext = null;
             if (upnp.Discover(2000, 2, "InternetGatewayDevice") == (int)Upnp.UpnpResult.Success && upnp.GetGateway()?.IsValidGateway() == true
@@ -104,20 +153,56 @@ public partial class Net : Node
             {
                 if (_upnp != upnp) return; // left the lobby meanwhile
                 InternetCode = Encode(ext);
-                Status = InternetCode != null || VpnCode != null ? null : $"Your router didn't open the game to the internet: players there can't join unless UDP port {Port} is forwarded to this computer, or you all use Tailscale.";
-                Changed?.Invoke();
+                if (InternetCode != null) Changed?.Invoke();
             }).CallDeferred();
         });
-        return true;
+    }
+
+    // Host: a friend's reply code. Both games now send packets at each other for two minutes until the friend is in.
+    public void LetIn(string reply)
+    {
+        var friend = Punch.Decode(reply);
+        if (!Host || friend == null)
+        {
+            Status = "That reply code doesn't look right. It starts with BB.";
+            Changed?.Invoke();
+            return;
+        }
+        _punches.Add(new Target(friend, Now + 120));
+        Status = "Letting your friend in… this usually takes a few seconds.";
+        Changed?.Invoke();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (Multiplayer.MultiplayerPeer is not ENetMultiplayerPeer { Host: { } enet }) return;
+        if ((_punchIn -= delta) > 0) return;
+        _punchIn = 0.25;
+        _punches.RemoveAll(t => Now > t.Until);
+        foreach (var t in _punches) // from the game's own socket, so the routers learn this exact address and port
+        {
+            if (t.To.V4 != null) enet.SocketSend(t.To.V4, t.To.V4Port, Hello1);
+            if (t.To.V6 != null && _myV6 != null) enet.SocketSend(t.To.V6, t.To.V6Port, Hello1);
+        }
+        if (Host && _stun != null && Now > _keepAliveAt) // routers forget an idle port after a minute or two
+        {
+            _keepAliveAt = Now + 20;
+            enet.SocketSend(_stun.Address.ToString(), _stun.Port, Punch.Request().Packet);
+        }
     }
 
     public void Join(string code)
     {
+        if (Punch.Decode(code) is { } invite)
+        {
+            JoinDirect(invite);
+            return;
+        }
         Leave();
         var address = Decode(code);
         if (address == null)
         {
-            Fail("That code doesn't look right. It has 7 letters and numbers, like K3M9-PQ2.");
+            Fail("That code doesn't look right. A lobby code has 7 letters and numbers, like K3M9-PQ2; an invite code starts with BB.");
             return;
         }
         var peer = new ENetMultiplayerPeer();
@@ -131,9 +216,64 @@ public partial class Net : Node
         Changed?.Invoke();
     }
 
+    // With an invite code: find our own internet address, show the reply code, and keep knocking at the host.
+    void JoinDirect(Punch.Endpoints host)
+    {
+        Leave();
+        int session = _session;
+        _direct = host;
+        Status = "Finding your internet address…";
+        Changed?.Invoke();
+        int local = 20000 + (int)(GD.Randi() % 40000);
+        System.Threading.Tasks.Task.Run(() =>
+        {
+            var seen = Punch.Discover(local);
+            var v6 = Punch.PublicV6();
+            Callable.From(() =>
+            {
+                if (_session != session) return;
+                _localPort = local;
+                _myV6 = v6;
+                if ((host.V4 == null || seen == null) && (host.V6 == null || v6 == null))
+                {
+                    Fail("You and the host have no internet connection in common (one of you only has IPv6, or the internet check failed).");
+                    return;
+                }
+                ReplyCode = Punch.Encode(new Punch.Endpoints(seen?.Ip, seen?.Port ?? 0, v6, local));
+                _punches.Add(new Target(host, Now + 180));
+                _joinUntil = Now + 180;
+                Status = "Send your reply code to the host. You're in as soon as the host pastes it (give up after 3 minutes).";
+                ConnectDirect();
+                Changed?.Invoke();
+            }).CallDeferred();
+        });
+    }
+
+    // One try at the host; tries alternate between IPv6 and IPv4 when both could work.
+    void ConnectDirect()
+    {
+        bool v6 = _direct.V6 != null && _myV6 != null && (_attempt % 2 == 0 || _direct.V4 == null);
+        _attempt++;
+        var peer = new ENetMultiplayerPeer();
+        if (peer.CreateClient(v6 ? _direct.V6 : _direct.V4, v6 ? _direct.V6Port : _direct.V4Port, 0, 0, 0, _localPort) != Error.Ok)
+        {
+            Fail("Could not start the connection.");
+            return;
+        }
+        Multiplayer.MultiplayerPeer = peer;
+    }
+
     // Back to playing alone: closes the connection and the router's port.
     public void Leave()
     {
+        _session++;
+        _punches.Clear();
+        _direct = null;
+        _stun = null;
+        _myV6 = null;
+        _attempt = 0;
+        _joinUntil = 0;
+        InviteCode = ReplyCode = null;
         if (Multiplayer.MultiplayerPeer is ENetMultiplayerPeer peer) peer.Close();
         Multiplayer.MultiplayerPeer = new OfflineMultiplayerPeer();
         if (_upnp is { } upnp)
@@ -405,6 +545,7 @@ public partial class Net : Node
         Trace.Assert(Decode("hello") == null && Decode("ZZZZ-ZZZ") == null && Decode("") == null, "bad codes are refused");
         Trace.Assert(Decode("127.0.0.1") == "127.0.0.1" && Decode("localhost") == "localhost", "a typed address works too");
         Trace.Assert(Encode("::1") == null && Encode(null) == null, "only IPv4 makes a code");
+        Punch.SelfCheck();
         Trace.Assert(IsVpn("tailscale0 tailscale0", "100.101.5.7") && IsVpn("eth9 Tailscale", "100.64.0.1") && IsVpn("ztabcd1234 ztabcd1234", "10.147.17.4"), "Tailscale and ZeroTier are recognised");
         Trace.Assert(!IsVpn("wlan0 wlan0", "192.168.178.89") && !IsVpn("eth0 eth0", "100.128.0.1") && !IsVpn("eth0 eth0", "100.63.255.1"), "home networks and other 100.x addresses aren't");
     }

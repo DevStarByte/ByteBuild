@@ -186,7 +186,7 @@ public partial class GameMenu : CanvasLayer
 
     // ---------- multiplayer ----------
 
-    string _code = ""; // the lobby code typed last, kept while the board redraws
+    string _code = "", _reply = ""; // the codes typed last, kept while the board redraws
 
     void ShowMultiplayer()
     {
@@ -201,11 +201,17 @@ public partial class GameMenu : CanvasLayer
             status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             _body.AddChild(status);
         }
-        var code = new LineEdit { Text = _code, PlaceholderText = "Lobby code, e.g. K3M9-PQ2", MaxLength = 40 };
+        var code = new LineEdit { Text = _code, PlaceholderText = "Lobby code or invite code", MaxLength = 120 };
         code.TextChanged += t => _code = t;
         code.TextSubmitted += _ => net.Join(_code);
-        Row("Join with the host's lobby code", code);
-        Items(("Join", () => net.Join(_code)), ("Host a game", () => { if (net.HostLobby()) ShowLobby(); else ShowMultiplayer(); }), ("Back", () => _back()));
+        Row("Join with the host's code", code);
+        if (net.ReplyCode != null)
+        {
+            Row("Your reply code: send it to the host", new LineEdit { Text = net.ReplyCode, Editable = false });
+            Items(("Copy reply code", () => DisplayServer.ClipboardSet(net.ReplyCode)), ("Back", () => _back()));
+            return;
+        }
+        Items(("Join", () => net.Join(_code)), ("Host a game", () => { net.HostLobby(); ShowLobby(); }), ("Back", () => _back()));
         Focus(code);
     }
 
@@ -242,12 +248,28 @@ public partial class GameMenu : CanvasLayer
         plan.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _body.AddChild(plan);
 
+        if (net.Host && net.InviteCode != null) // friends on other networks: invite code out, reply code back
+        {
+            var reply = new LineEdit { Text = _reply, PlaceholderText = "Paste your friend's reply code", MaxLength = 120, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            reply.TextChanged += t => _reply = t;
+            reply.TextSubmitted += _ => net.LetIn(_reply);
+            var letIn = new Button { Text = "Let in" };
+            letIn.Pressed += () => net.LetIn(_reply);
+            var line = new HBoxContainer();
+            line.AddThemeConstantOverride("separation", 8);
+            line.AddChild(reply);
+            line.AddChild(letIn);
+            Row("Friend on another network? Send them the invite code, paste their reply code here", line);
+        }
+
         if (net.Host) Row("Mode", Ui.Segments(new[] { "Career", "Sandbox" }, net.Sandbox ? 1 : 0, i => net.SetSandbox(i == 1), out _));
         else _body.AddChild(Ui.Text($"Mode: {(net.Sandbox ? "Sandbox" : "Career")}", Ui.Body, 15, Ui.Steel));
 
         if (net.Host)
         {
-            var start = Items(("Start game", net.Start), ("Copy lobby code", () => DisplayServer.ClipboardSet(net.InternetCode ?? net.VpnCode ?? net.Code)), ("Leave", () => _back()));
+            var start = net.InviteCode != null
+                ? Items(("Start game", net.Start), ("Copy invite code", () => DisplayServer.ClipboardSet(net.InviteCode)), ("Copy lobby code", () => DisplayServer.ClipboardSet(net.InternetCode ?? net.VpnCode ?? net.Code)), ("Leave", () => _back()))
+                : Items(("Start game", net.Start), ("Copy lobby code", () => DisplayServer.ClipboardSet(net.InternetCode ?? net.VpnCode ?? net.Code)), ("Leave", () => _back()));
             start.Disabled = net.Players.Count < 2;
             if (start.Disabled) start.TooltipText = "Waiting for a second player";
         }
