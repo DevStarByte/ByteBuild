@@ -58,7 +58,8 @@ public partial class Main : Node3D
 
         var shot = System.Environment.GetEnvironmentVariable("BYTEBUILD_SHOT")?.Split(' ');
         if (shot != null) SaveFile = "user://career-dev.json"; // dev screenshots never touch the player's save
-        _career = new Career(shot != null ? 1 : (int)Time.GetTicksUsec()); // dev shots get the same street every time
+        int.TryParse(System.Environment.GetEnvironmentVariable("BYTEBUILD_SEED"), out var seed); // dev: pick the city for autoplay
+        _career = new Career(shot != null ? seed + 1 : (int)Time.GetTicksUsec()); // dev shots get the same street every time
 
         BuildWorld();
         AddChild(_hud = new CanvasLayer());
@@ -85,7 +86,7 @@ public partial class Main : Node3D
                     if (_gameMenu.Sandbox) _career.StartSandbox();
                 },
                 Summary = PauseSummary,
-                Continue = FileAccess.FileExists(SaveFile) && shot == null ? LoadGame : null,
+                Continue = FileAccess.FileExists(SaveFile) ? LoadGame : null, // dev shots see only their own save
             });
         }
 
@@ -117,6 +118,50 @@ public partial class Main : Node3D
         f?.StoreString(_career.Save().ToJson());
     }
 
+    // Dev only: BYTEBUILD_SHOT="auto <folder>" plays a whole game in the real scene with a careful, growing strategy,
+    // saves a city picture every 40 game days and the end board, prints progress, then quits.
+    void Autoplay(string folder)
+    {
+        _hud.Visible = true;
+        _speed.Set(3);
+        _gameMenu.Dismiss();
+        _camera.Distance = 190;
+        _camera.Position = new Vector3(0, 0, -70);
+        int shots = 0;
+        double endedAt = -1;
+        var pilot = new Node { ProcessMode = ProcessModeEnum.Always }; // keeps going while a board pauses the game
+        AddChild(pilot);
+        pilot.SetProcess(true);
+        var timer = new Timer { WaitTime = 0.05, Autostart = true, ProcessMode = ProcessModeEnum.Always };
+        pilot.AddChild(timer);
+        timer.Timeout += () =>
+        {
+            var c = _career;
+            if (_ended)
+            {
+                if (endedAt < 0) endedAt = Time.GetTicksMsec();
+                if (Time.GetTicksMsec() - endedAt < 1500) return; // let the end board draw
+                GetViewport().GetTexture().GetImage().SavePng($"{folder}/end.png");
+                GD.Print($"END day {c.Day:0} built {c.Built} rivals {string.Join(",", c.RivalHouses.Values)} rep {c.Reputation} money {c.Money} teams {c.Sites.Count} bankrupt {c.Bankrupt} won {c.Won}");
+                GetTree().Quit();
+                return;
+            }
+            if (GetTree().Paused) { _gameMenu.Dismiss(); return; } // a handover summary
+            if (c.Pending != null) c.Decide(c.Money > 30_000 ? 1 : 0);
+            if (c.Sites.Count < Career.MaxTeams && c.Backlog.Count > 0 && c.Money > 150_000 && c.AddTeam())
+                for (int k = 0; k < c.Staff.Count; k++) c.Assign(c.Staff[k], k % c.Sites.Count);
+            if (c.Staff.Count < 5 * c.Sites.Count && c.Money > 40_000 && c.Market.OrderByDescending(e => e.Skill).FirstOrDefault(e => e.Skill >= 3) is { } good) c.Hire(good);
+            foreach (var o in c.Offers.ToList())
+                if (c.FreeOn() + Career.PlannedDays + 1 <= c.Day + o.Days) c.PlaceBid(o, 0.9, Quality.Standard);
+            if (c.Day >= (shots + 1) * 40)
+            {
+                shots++;
+                GetViewport().GetTexture().GetImage().SavePng($"{folder}/day{shots * 40}.png");
+                GD.Print($"day {c.Day:0} built {c.Built} rivals {string.Join(",", c.RivalHouses.Values)} rep {c.Reputation} money {c.Money} teams {c.Sites.Count} staff {c.Staff.Count} open {string.Join("", c.Open.Select(x => x ? 1 : 0))}");
+            }
+        };
+    }
+
     string PauseSummary()
     {
         var jobs = _career.Sites.Where(s => s.Job != null).Select(s => $"{s.Job.Address}: {(s.Job.Done ? "done" : $"{s.Job.Current.Name} {s.Job.Progress:P0}")}").ToList();
@@ -127,7 +172,7 @@ public partial class Main : Node3D
 
     void Focus(int plot) => _camera.Target = new Vector3(_career.Plots[plot].X, 0, _career.Plots[plot].Z + 4);
 
-    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street" };
+    static readonly string[] Boards = { "menu", "company", "pause", "settings", "summary", "street", "auto", "end" };
 
     async void TakeShot(string[] a)
     {
@@ -135,6 +180,12 @@ public partial class Main : Node3D
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             if (a[0] == "pause") _gameMenu.ShowPause();
+            if (a[0] == "end") _gameMenu.ShowEnd($"Top builder of {Career.City}", "Millbrook is built up on day 54. You built 8 houses; Ironclad Construction 5, Hartley & Sons 2.");
+            if (a[0] == "menu" && a.Contains("press")) // dev: press the focused title item (Continue when a save exists)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                (GetViewport().GuiGetFocusOwner() as Button)?.EmitSignal(BaseButton.SignalName.Pressed);
+            }
             if (a[0] == "company") _gameMenu.ShowCompany();
             if (a[0] == "settings") _gameMenu.ShowSettings(_gameMenu.ShowPause);
             if (a[0] == "summary")
@@ -143,6 +194,11 @@ public partial class Main : Node3D
                 job.Accept();
                 job.Advance(100);
                 _gameMenu.ShowSummary(new Handover(job, 14.2, 1, 5_700, -5, 0));
+            }
+            if (a[0] == "auto")
+            {
+                Autoplay(a[1]);
+                return;
             }
             if (a[0] == "street")
             {

@@ -35,6 +35,7 @@ public partial class GameMenu : CanvasLayer
         board.AddChild(col);
 
         col.AddChild(_heading = Ui.Text("", Ui.Display, 108, Ui.Graphite));
+        _heading.AutowrapMode = TextServer.AutowrapMode.WordSmart; // long headings wrap instead of widening the board
         col.AddChild(_info = Ui.Text("", Ui.Body, 20, Ui.Steel));
         _info.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         col.AddChild(new Control { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 2 });
@@ -351,6 +352,12 @@ public partial class GameMenu : CanvasLayer
         for (int i = 1; i < options.Length; i++)
             if (Mathf.Abs(options[i] - value) < Mathf.Abs(options[best] - value)) best = i;
         return best;
+    }
+
+    public void Dismiss() // dev autoplay: close whatever board is up and play on
+    {
+        _inGame = true;
+        Resume();
     }
 
     void Resume()
